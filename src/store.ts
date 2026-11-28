@@ -97,7 +97,7 @@ function loadWalkPrefs(): WalkPrefs {
   }
 }
 
-export type WalkTarget ={ kind: "department"; id: string } | { kind: "desk" } | null;
+export type WalkTarget = { kind: "department"; id: string } | { kind: "desk" } | { kind: "car"; index: number } | null;
 
 interface UIState {
   snapshot: Snapshot | null;
@@ -109,7 +109,8 @@ interface UIState {
   setViewMode: (mode: UIState["viewMode"]) => void;
   walkNote: string | null; // a note on the walk HUD (e.g. mouse look unavailable)
   walkTarget: WalkTarget; // what E would use, by where you stand in walk mode (not saved)
-  walkTo: { departmentId: string } | null; // "Walk there": WalkControls moves the boss in front of that team, then clears it (not saved)
+  walkTo: { departmentId: string } | { street: true } | { car: true } | null; // "Walk there" ({ street } = ?view=walk&at=street, { car } = &at=car, in the first car): WalkControls moves the boss in front of that team, then clears it (not saved)
+  driving: boolean; // GTA round: in a car (WalkControls writes it on a change; the HUD shows the speedometer)
   walkToDepartment: (departmentId: string) => void;
   walkPlace: string | null; // where you stand outside, for the walk HUD chip (not saved)
   walkPrefs: WalkPrefs; // saved in this browser
@@ -157,7 +158,8 @@ export const useStore = create<UIState>((set, get) => ({
   startOutside: false,
   showColliders: false,
   viewMode: "office",
-  setViewMode: (viewMode) => set({ viewMode, walkNote: null, walkTarget: null, walkPlace: null }),
+  setViewMode: (viewMode) => set({ viewMode, walkNote: null, walkTarget: null, walkPlace: null, driving: false }),
+  driving: false,
   walkPlace: null,
   walkPrefs: loadWalkPrefs(),
   setWalkPrefs: (patch) => {

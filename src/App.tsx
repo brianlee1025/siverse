@@ -46,7 +46,7 @@ export function App() {
 
   // Links into the office: ?open=drive | department:<id> | file:<path>, and ?task=<id> or #task=<id>.
   // Also ?phase=morning|day|evening|night (lighting, this visit only), ?view=outside (start zoomed out),
-  // ?view=walk (start in walk mode; &at=<departmentId> starts in front of that team), ?colliders (draw the walk-mode colliders) and ?fps (frame rate and
+  // ?view=walk (start in walk mode; &at=<departmentId> starts in front of that team, &at=street on the sidewalk outside the door, &at=car in the first parked car), ?colliders (draw the walk-mode colliders) and ?fps (frame rate and
   // draw calls, bottom-right of the scene), ?plan (a 2D map of the generated city block, top-right) and
   // ?seed=<number> (the city's seed for this visit; default: hashed from the company name inside PlanDebug,
   // so the city code stays out of the main bundle).
@@ -75,7 +75,9 @@ export function App() {
     if (phase && phase !== "auto" && (LIGHT_PINS as readonly string[]).includes(phase)) useStore.setState({ lightPin: phase as LightPin });
     if (view === "outside") useStore.setState({ startOutside: true });
     if (view === "walk" && canWalk()) {
-      if (at && snapshot.departments.some((d) => d.id === at)) useStore.getState().walkToDepartment(at);
+      if (at === "street") useStore.setState({ walkTo: { street: true }, viewMode: "walk", walkNote: null, walkTarget: null });
+      else if (at === "car") useStore.setState({ walkTo: { car: true }, viewMode: "walk", walkNote: null, walkTarget: null }); // GTA round: in the first car
+      else if (at && snapshot.departments.some((d) => d.id === at)) useStore.getState().walkToDepartment(at);
       else useStore.getState().setViewMode("walk");
     }
     if (open === "drive") openModal({ type: "drive" });

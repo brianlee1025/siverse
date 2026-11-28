@@ -1238,6 +1238,10 @@ code {
   font: 12px ui-monospace, monospace;
   pointer-events: none;
 }
+/* Round 14: in walk mode the key hint sits bottom-centre and is wide, so the ?fps line moves above it. */
+.app__scene:has(.walk-hint) .fps-debug {
+  bottom: 48px;
+}
 /* ?plan (world/PlanDebug.tsx): the 2D block map, top-right. Doesn't block orbit drags. */
 .plan-debug {
   position: absolute;
@@ -1307,6 +1311,134 @@ code {
   font-size: 13px;
   white-space: nowrap;
   pointer-events: none;
+}
+/* GTA round (world/MapHud.tsx): the minimap, bottom-left above the ⬅ Office view button. */
+.minimap {
+  position: absolute;
+  z-index: 21;
+  left: 12px;
+  bottom: 52px;
+  width: 180px;
+  height: 180px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(35, 38, 45, 0.85), 0 4px 14px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+.minimap__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+.minimap__dist:not(:empty) {
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(35, 38, 45, 0.9);
+  color: #8fd0ff;
+  font: 600 11px ui-monospace, monospace;
+  white-space: nowrap;
+}
+.minimap__key {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 4px;
+  background: rgba(35, 38, 45, 0.9);
+  color: #fff;
+  font: 600 11px ui-monospace, monospace;
+}
+.map-arrived {
+  position: absolute;
+  z-index: 21;
+  left: 50%;
+  top: 30%;
+  transform: translateX(-50%);
+  padding: 8px 18px;
+  border-radius: 999px;
+  background: rgba(35, 38, 45, 0.85);
+  color: #ffcf33;
+  font-size: 18px;
+  font-weight: 650;
+  pointer-events: none;
+}
+/* The full map (M): over the look layer (20) and the HUD (21), under the welcome card (30). */
+.map-full {
+  position: absolute;
+  z-index: 25;
+  inset: 24px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #2b2f36;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.map-full__canvas {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  cursor: crosshair;
+}
+.map-full__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: rgba(35, 38, 45, 0.95);
+  color: #fff;
+  font-size: 12px;
+}
+.map-full__bar .btn {
+  flex: none;
+  color: var(--ink);
+}
+/* The speedometer (WalkHud.tsx; WalkControls writes the numbers), bottom-right above the ?fps line. */
+.drive-hud {
+  position: absolute;
+  z-index: 21;
+  right: 12px;
+  bottom: 52px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: rgba(35, 38, 45, 0.8);
+  color: #fff;
+  pointer-events: none;
+}
+.drive-hud__speed {
+  min-width: 2.2em;
+  font: 700 28px ui-monospace, monospace;
+  text-align: right;
+}
+.drive-hud small {
+  font-size: 11px;
+  opacity: 0.8;
+}
+.drive-hud__gear {
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 4px;
+  font: 600 14px ui-monospace, monospace;
+}
+.drive-hud__note:not(:empty) {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(35, 38, 45, 0.85);
+  font-size: 12px;
+  white-space: nowrap;
 }
 .walk-dot {
   position: absolute;

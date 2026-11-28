@@ -82,8 +82,47 @@ export interface Far {
   t: number; // 0 near … 1 far, for the haze colour
 }
 
+/** Round 14 (5a-i): one travel lane, for traffic.ts. Streets run along x, avenues along z. */
+export interface Lane {
+  axis: "x" | "z";
+  dir: 1 | -1; // direction of travel along the axis
+  fixed: number; // the lane's centre line (z for a street lane, x for an avenue lane)
+  from: number; // along the axis, from < to (the drawn extent)
+  to: number;
+  road: "street" | "avenue"; // which lamp of signalAt applies
+  stops: { at: number; bar: number; box: [number, number] }[]; // in travel order; at = intersections index
+  cars: { s: number; color: string; cab: boolean }[]; // start positions (centre, along the axis)
+}
+
+/** GTA round: what a block is, for the minimap and the car (its curb rectangle). */
+export type BlockKind = "office" | "block" | "park" | "ring" | "tower";
+export interface MapBlock {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+  kind: BlockKind;
+}
+/** GTA round: a drivable car parked near the office (yaw as the walk camera: 0 faces −z). */
+export interface CarSpawn {
+  x: number;
+  z: number;
+  yaw: number;
+}
+
 export interface CityGrid {
   seed: number;
+  traffic: Lane[];
+  /** GTA round: every drawn block's curb rectangle (+ the promenade), for the minimap. */
+  blocks: MapBlock[];
+  /** GTA round: the drivable road grid: avenue a's x span, street s's z span (walkable ones only). */
+  roads: { avenues: { a: number; x0: number; x1: number; name: string }[]; streets: { s: number; z0: number; z1: number; name: string }[] };
+  /** GTA round: what a driven car bumps into: curbs (block rectangles), parked cars, the boundary, the seawall. */
+  carColliders: Box[];
+  /** GTA round: the drivable cars near the office. */
+  spawns: CarSpawn[];
+  /** GTA round: the waterfront: the seawall's west face (water beyond it, −x). */
+  water: { x: number };
   solids: Solid[];
   glows: Glow[];
   cyls: Cyl[];
@@ -103,8 +142,24 @@ export interface CityGrid {
   placeAt: (x: number, z: number) => string | null;
 }
 
-const WALK_R = 1; // blocks in each direction you can walk (3 × 3)
-const RING_R = 2; // blocks drawn (5 × 5)
+// GTA round (2026-11-29): the city grew from 3 × 3 walkable blocks to 7 × 13 (≈ 1.5 × 1.2 km, ten times the
+// area), so there's room to drive. The blocks are long along x (210 m pitch) and short along z (88 m), so more
+// rows than columns gives a squarer map. Drawn but not walkable: one ring of blocks north, south and east; the
+// west edge is the waterfront (a promenade, a seawall and the river), not a ring.
+const WALK_X = 3; // block columns each side of the office you can walk/drive (7)
+const WALK_Z = 6; // block rows each side (13)
+const RING_X = WALK_X + 1; // drawn to the east
+const RING_Z = WALK_Z + 1; // drawn north and south
+const WEST = -WALK_X; // the west-most block column: past its avenue is the river
+const PROMENADE = 16; // the waterfront promenade's width, from the West Side avenue's curb to the seawall
+// Districts (seed-free positions, so the office's neighbours never change):
+const PARKS: [number, number][] = [
+  [-1, 2],
+  [2, -4],
+  [-2, -2],
+];
+const TOWERS_FROM = -3; // block rows j ≤ this (north, behind the landmark) are the tower district
+const GRASS = "#6f8f4e";
 const SHOP = 4.2; // ground floor height (the shader's shopfront band)
 const PAVE = "#cfc9bf"; // Exterior's CONCRETE
 const CURB = "#b9b2a7";
@@ -120,7 +175,13 @@ const STONES = ["#cbbfa8", "#bfb39c", "#d6ccb8", "#b5a890", "#c9c2b5", "#a99f8d"
 const GLASSES = ["#4c6a80", "#3f5d6e", "#56707f", "#5d6b78", "#41566b", "#6b7f8c", "#4a5560"];
 const MODERN = ["#d9d6cf", "#a9adb1", "#7d8287", "#e4e0d8", "#8f8a80"];
 const CARS = ["#1f2326", "#e9e9e6", "#7a7f86", "#2d4a7a", "#8b2a2a", "#3b3f45", "#b8bcc0"];
-const CAB = "#f2b705";
+export const CAB = "#f2b705";
+export const CAR_L = 4.5;
+export const CAR_W = 1.8;
+const MAX_CARS = 420; // GTA round: 160 → 420 for the ten-times-bigger grid (still one instanced mesh)
+// Round 14 (M2): Manhattan's one-way rule. Northbound = −z (dir −1), southbound = +z. Anything else is two-way.
+const NORTHBOUND = ["1st Ave", "3rd Ave", "Madison Ave", "6th Ave", "8th Ave", "10th Ave"];
+const SOUTHBOUND = ["2nd Ave", "Lexington Ave", "5th Ave", "7th Ave", "9th Ave"];
 const TREES = ["#4f7a3a", "#5d8a42", "#46703a", "#6b8f4a"];
 
 const rect = (x0: number, x1: number, z0: number, z1: number): Rect => ({ x0, x1, z0, z1 });
@@ -171,10 +232,14 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
   const office = streetNames(seed);
   const n = Number(/\d+/.exec(office.street)?.[0] ?? 40);
   const k = AVENUE_ORDER.indexOf(office.avenue);
+  // GTA round: more avenues than Manhattan has on one side of the office, so past York come Avenues A–D (east)
+  // and past 11th the numbers go on (west); the west-most one is the waterfront drive.
+  const avenueName = (idx: number) => (idx < 0 ? `Avenue ${"ABCDEFG"[-idx - 1] ?? "Z"}` : idx < AVENUE_ORDER.length ? AVENUE_ORDER[idx] : `${ordinal(idx - 2)} Ave`);
   const names = {
-    avenue: (a: number) => (a === 1 ? office.avenue : k < 0 ? "" : AVENUE_ORDER[k + (1 - a)] ?? ""),
-    street: (s: number) => (s === 1 ? office.street : `W ${ordinal(n + (1 - s))} St`),
+    avenue: (a: number) => (a === 1 ? office.avenue : a === WEST ? "West Side Hwy" : k < 0 ? "" : avenueName(k + (1 - a))),
+    street: (s: number) => (s === 1 ? office.street : `W ${ordinal(Math.max(1, n + (1 - s)))} St`),
   };
+  const parkAt = (i: number, j: number) => PARKS.some(([pi, pj]) => pi === i && pj === j);
 
   // ---- Ground: one slab per block (sidewalks + lots), minus what Exterior draws round the office ---------
   const slab = (r: Rect) => {
@@ -187,9 +252,15 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
   // z from the back wall's outer face to the street curb.
   const exX0 = b.minX - SIDEWALK;
   const exZ0 = b.minZ - 0.2;
-  for (let i = -RING_R; i <= RING_R; i++)
-    for (let j = -RING_R; j <= RING_R; j++) {
+  const walkable = (i: number, j: number) => i >= WEST && i <= WALK_X && Math.abs(j) <= WALK_Z;
+  const blocks: MapBlock[] = [];
+  const carColliders: Box[] = [];
+  for (let i = WEST; i <= RING_X; i++)
+    for (let j = -RING_Z; j <= RING_Z; j++) {
       const C = curbOf(i, j);
+      const kind: BlockKind = i === 0 && j === 0 ? "office" : !walkable(i, j) ? "ring" : parkAt(i, j) ? "park" : j <= TOWERS_FROM ? "tower" : "block";
+      blocks.push({ ...C, kind });
+      carColliders.push(box(C.x0, C.x1, C.z0, C.z1)); // a car never mounts the curb (it's a wall to the car)
       if (i === 0 && j === 0) {
         slab(rect(C.x0, exX0, C.z0, C.z1)); // west of the office's left sidewalk
         slab(rect(exX0, C.x1, C.z0, exZ0)); // behind the office (its yard and the back row)
@@ -205,7 +276,6 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     }
 
   // ---- Buildings ----------------------------------------------------------------------------------------
-  const walkable = (i: number, j: number) => Math.abs(i) <= WALK_R && Math.abs(j) <= WALK_R;
   const addBuilding = (foot: Rect, kind: Kind, r: () => number, collide: boolean, floorsIn?: number) => {
     buildings++;
     const w = foot.x1 - foot.x0;
@@ -322,7 +392,10 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
       first = false;
       let kind: Kind;
       const roll = r();
-      if (isCorner) kind = roll < 0.4 ? "glass" : roll < 0.65 ? "deco" : roll < 0.85 ? "prewar" : "loft";
+      // GTA round: the tower district (north) has no walk-ups and far more glass; the south rows are mid-rise.
+      if (j <= TOWERS_FROM) kind = isCorner ? (roll < 0.55 ? "glass" : roll < 0.8 ? "deco" : "prewar") : roll < 0.35 ? "glass" : roll < 0.6 ? "prewar" : roll < 0.85 ? "ribbon" : "loft";
+      else if (isCorner) kind = roll < 0.4 ? "glass" : roll < 0.65 ? "deco" : roll < 0.85 ? "prewar" : "loft";
+      else if (j >= 3) kind = roll < 0.6 ? "walkup" : roll < 0.85 ? "loft" : "ribbon";
       else kind = roll < 0.45 ? "walkup" : roll < 0.7 ? "loft" : roll < 0.85 ? "ribbon" : roll < 0.93 ? "prewar" : "glass";
       if ((kind === "glass" || kind === "deco") && w < 22) kind = "ribbon";
       const depth = kind === "walkup" ? LOT_D * (0.6 + r() * 0.25) : LOT_D;
@@ -381,9 +454,34 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     fillRow(0, -1, "back", L.x0, x0, [L.z0, mid], false);
   }
 
-  for (let i = -RING_R; i <= RING_R; i++)
-    for (let j = -RING_R; j <= RING_R; j++) {
+  // GTA round: parks: a lawn inside the sidewalks, two crossing paths, a fountain, trees on a loose grid.
+  const parkTrees: [number, number][] = [];
+  const addPark = (i: number, j: number) => {
+    const L = lotOf(i, j);
+    const r = rngFor(seed, "park", i, j);
+    const cx = (L.x0 + L.x1) / 2;
+    const cz = (L.z0 + L.z1) / 2;
+    solids.push({ x: cx, y: SLAB_TOP - 0.004, z: cz, w: L.x1 - L.x0, h: 0.05, d: L.z1 - L.z0, color: GRASS, style: "plain" });
+    solids.push({ x: cx, y: SLAB_TOP, z: cz, w: L.x1 - L.x0, h: 0.06, d: 3, color: PAVE, style: "plain" });
+    solids.push({ x: cx, y: SLAB_TOP, z: cz, w: 3, h: 0.06, d: L.z1 - L.z0, color: PAVE, style: "plain" });
+    cyls.push({ x: cx, y: SLAB_TOP, z: cz, r: 3.2, h: 0.55, color: "#9b968c", cut: false });
+    cyls.push({ x: cx, y: SLAB_TOP, z: cz, r: 0.35, h: 1.6, color: "#8d887e", cut: false });
+    colliders.push(around(cx, cz, 6.4));
+    for (let x = L.x0 + 6; x < L.x1 - 4; x += 11)
+      for (let z = L.z0 + 6; z < L.z1 - 4; z += 11) {
+        const tx = x + (r() - 0.5) * 5;
+        const tz = z + (r() - 0.5) * 5;
+        if (Math.abs(tx - cx) < 4 || Math.abs(tz - cz) < 4 || r() < 0.2) continue;
+        parkTrees.push([tx, tz]);
+      }
+  };
+  for (let i = WEST; i <= RING_X; i++)
+    for (let j = -RING_Z; j <= RING_Z; j++) {
       if ((i === 0 && j === 0) || (i === 0 && j === -1)) continue;
+      if (walkable(i, j) && parkAt(i, j)) {
+        addPark(i, j);
+        continue;
+      }
       const L = lotOf(i, j);
       const mid = L.z0 + LOT_D;
       fillRow(i, j, "front", L.x0, L.x1, [mid, L.z1], true);
@@ -473,12 +571,16 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     const cz = alongX ? z : z + back;
     solids.push({ x: cx, y: STREET_Y + 0.9, z: cz, ...sz(2.4, W - 0.2), h: 0.52, color: "#22272e", style: "plain" });
     if (cab) glows.push({ x: cx, y: STREET_Y + 1.52, z: cz, ...(alongX ? { w: 0.25, d: 0.7 } : { w: 0.7, d: 0.25 }), h: 0.18, kind: "cab" });
-    colliders.push(alongX ? around(x, z, L, W) : around(x, z, W, L));
+    const hit = alongX ? around(x, z, L, W) : around(x, z, W, L);
+    colliders.push(hit);
+    carColliders.push(hit); // GTA round: the driven car hits parked ones too
   };
 
+  for (const [x, z] of parkTrees) addTree(x, z, rngFor(seed, "park-tree", Math.round(x), Math.round(z)));
+
   const ex = { x0: exX0 - 1, z0: exZ0 - 1 }; // the office's own frontage: StreetFurniture has it
-  for (let i = -WALK_R; i <= WALK_R; i++)
-    for (let j = -WALK_R; j <= WALK_R; j++) {
+  for (let i = WEST; i <= WALK_X; i++)
+    for (let j = -WALK_Z; j <= WALK_Z; j++) {
       const C = curbOf(i, j);
       const isOffice = i === 0 && j === 0;
       // Signals on all four corners (the office's own corner already has one).
@@ -546,9 +648,22 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
   const dashes = (alongX: boolean, fixed: number, from: number, to: number) => {
     for (let s = from; s + 3 <= to; s += 9) marks.push(alongX ? { x: s + 1.5, z: fixed, w: 3, d: 0.15, color: WHITE } : { x: fixed, z: s + 1.5, w: 0.15, d: 3, color: WHITE });
   };
-  for (let a = -WALK_R; a <= WALK_R + 1; a++) {
+  // GTA round: the drivable cars, in the parking lane in front of the office (two) and along its avenue side (one),
+  // heading with the traffic. The grid parks nothing there (that frontage is the office's own).
+  const spawns: CarSpawn[] = [];
+  {
+    const num = Number(/\d+/.exec(names.street(1))?.[0] ?? 0);
+    const streetYaw = num % 2 === 0 ? -Math.PI / 2 : Math.PI / 2;
+    const z = C0.z1 + 1.25;
+    for (const dx of [-4, -11]) spawns.push({ x: layout.door[0] + dx, z, yaw: streetYaw });
+    const av = names.avenue(1);
+    const avYaw = NORTHBOUND.includes(av) ? 0 : Math.PI;
+    spawns.push({ x: C0.x1 + 1.25, z: C0.z1 - 14, yaw: avYaw });
+  }
+
+  for (let a = WEST; a <= WALK_X + 1; a++) {
     const [ax0, ax1] = avenueX(a);
-    for (let j = -RING_R; j <= RING_R; j++) {
+    for (let j = -RING_Z; j <= RING_Z; j++) {
       const C = curbOf(0, j);
       const z0 = C.z0 + 6;
       const z1 = C.z1 - 6;
@@ -560,16 +675,16 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
       for (let l = 1; l < 4; l++) dashes(false, t0 + l * lane, z0, z1);
     }
   }
-  for (let s = -WALK_R; s <= WALK_R + 1; s++) {
+  for (let s = -WALK_Z; s <= WALK_Z + 1; s++) {
     const [sz0, sz1] = streetZ(s);
-    for (let i = -RING_R; i <= RING_R; i++) {
+    for (let i = WEST; i <= RING_X; i++) {
       const C = curbOf(i, 0);
       const lane = (sz1 - sz0 - 5) / 3;
       for (let l = 1; l < 3; l++) dashes(true, sz0 + 2.5 + l * lane, C.x0 + 6, C.x1 - 6);
     }
   }
-  for (let a = -WALK_R; a <= WALK_R + 1; a++)
-    for (let s = -WALK_R; s <= WALK_R + 1; s++) {
+  for (let a = WEST; a <= WALK_X + 1; a++)
+    for (let s = -WALK_Z; s <= WALK_Z + 1; s++) {
       const [ax0, ax1] = avenueX(a);
       const [sz0, sz1] = streetZ(s);
       // Across the street (walkers go along z; the bars lie along the traffic, x), either side of the avenue.
@@ -580,40 +695,109 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
       for (const z of [sz0 - 4.2, sz1 + 4.2]) marks.push({ x: (ax0 + ax1) / 2, z, w: ax1 - ax0 - 0.6, d: 0.45, color: WHITE });
     }
 
-  // A few cars in the travel lanes (static traffic), 2–3 per walkable street and avenue segment.
+  // ---- Travel lanes (round 14, 5a-i): one-way by the Manhattan rule, cars moved by traffic.ts -------------
+  // The lane cars are not in solids, glows or colliders: Traffic.tsx draws them and WalkControls tests them.
+  // GTA round: west, the drawn city ends at the West Side avenue's far curb (the promenade, then the river).
+  const shore = avenueX(WEST)[0]; // the promenade's east curb
+  const extent = rect(shore - PROMENADE, avenueX(RING_X + 1)[1], streetZ(-RING_Z)[0], streetZ(RING_Z + 1)[1]);
+  const traffic: Lane[] = [];
   {
-    const r = rngFor(seed, "traffic");
-    for (let a = -WALK_R; a <= WALK_R + 1; a++) {
+    // Every crossing box along each axis (the ring's too), for the 12 m start clearance.
+    const zBoxes: [number, number][] = [];
+    const xBoxes: [number, number][] = [];
+    for (let s = -RING_Z; s <= RING_Z + 1; s++) zBoxes.push(streetZ(s));
+    for (let a = WEST; a <= RING_X + 1; a++) xBoxes.push(avenueX(a));
+    const addLane = (axis: "x" | "z", dir: 1 | -1, fixed: number, road: "street" | "avenue", stops: Lane["stops"], key: number) => {
+      // Streets meet the West Side avenue in a T: their lanes start and end at its east curb, past the crossing
+      // box (from `shore`, eastbound cars were born inside the box and never saw its light: 468 ?plan conflicts).
+      // Half a car further still: a car's centre sits on `from` when it's born or wraps, so its other half
+      // reached 2.25 m into the box (80 conflicts left after the first fix).
+      const from = axis === "x" ? avenueX(WEST)[1] + CAR_L / 2 + 0.5 : extent.z0;
+      const to = axis === "x" ? extent.x1 : extent.z1;
+      const boxes = axis === "x" ? xBoxes : zBoxes;
+      const r = rngFor(seed, "traffic", axis, Math.round(fixed * 100), key);
+      const cars: Lane["cars"] = [];
+      const [lo, hi] = road === "avenue" ? [70, 130] : [90, 150];
+      for (let s = from + 6 + r() * lo; s < to - 6; s += between(r, lo, hi)) {
+        if (boxes.some(([b0, b1]) => s > b0 - 12 && s < b1 + 12)) continue;
+        const cab = r() < 0.35;
+        cars.push({ s, color: cab ? CAB : pick(r, CARS), cab });
+      }
+      stops.sort((p, q) => dir * (p.bar - q.bar));
+      traffic.push({ axis, dir, fixed, from, to, road, stops, cars });
+    };
+    for (let a = WEST; a <= WALK_X + 1; a++) {
       const [ax0, ax1] = avenueX(a);
-      for (let j = -WALK_R; j <= WALK_R; j++) {
-        const C = curbOf(0, j);
-        const first = between(r, 0, 3);
-        for (let q = between(r, 1, 3); q > 0; q--) {
-          const lane = (first + q) % 4; // one car per lane, so two never overlap
-          addCar(ax0 + 2.5 + (lane + 0.5) * ((ax1 - 3.3 - ax0 - 2.5) / 4), C.z0 + 12 + r() * (blockD - 24), false, r);
+      const name = names.avenue(a);
+      const oneWay = NORTHBOUND.includes(name) ? -1 : SOUTHBOUND.includes(name) ? 1 : 0;
+      const t0 = ax0 + 2.5;
+      const lane = (ax1 - 3.3 - t0) / 4;
+      for (let l = 0; l < 4; l++) {
+        // Two-way: the west half goes south (+z), the east half north (−z), keeping right.
+        const dir: 1 | -1 = oneWay === 0 ? (l < 2 ? 1 : -1) : (oneWay as 1 | -1);
+        const stops: Lane["stops"] = [];
+        for (let s = -WALK_Z; s <= WALK_Z + 1; s++) {
+          const [sz0, sz1] = streetZ(s);
+          stops.push({ at: crossingAt(a, s), bar: dir > 0 ? sz0 - 4.2 : sz1 + 4.2, box: [sz0, sz1] });
         }
+        addLane("z", dir, t0 + (l + 0.5) * lane, "avenue", stops, a);
       }
     }
-    for (let s = -WALK_R; s <= WALK_R + 1; s++) {
+    for (let s = -WALK_Z; s <= WALK_Z + 1; s++) {
       const [sz0, sz1] = streetZ(s);
-      for (let i = -WALK_R; i <= WALK_R; i++) {
-        const C = curbOf(i, 0);
-        const first = between(r, 0, 2);
-        for (let q = between(r, 1, 3); q > 0; q--) {
-          const lane = (first + q) % 3;
-          addCar(C.x0 + 14 + r() * (blockW - 28), sz0 + 2.5 + (lane + 0.5) * ((sz1 - sz0 - 5) / 3), true, r);
+      const num = Number(/\d+/.exec(names.street(s))?.[0] ?? 0);
+      const dir: 1 | -1 = num % 2 === 0 ? 1 : -1; // even streets eastbound (+x), odd westbound
+      const lane = (sz1 - sz0 - 5) / 3;
+      for (let l = 0; l < 3; l++) {
+        const stops: Lane["stops"] = [];
+        for (let a = WEST; a <= WALK_X + 1; a++) {
+          const [ax0, ax1] = avenueX(a);
+          stops.push({ at: crossingAt(a, s), bar: dir > 0 ? ax0 - 4.2 : ax1 + 4.2, box: [ax0, ax1] });
         }
+        addLane("x", dir, sz0 + 2.5 + (l + 0.5) * lane, "street", stops, s);
       }
+    }
+    // The cap: thin every lane evenly, so no street ends up empty.
+    const total = traffic.reduce((n, l) => n + l.cars.length, 0);
+    if (total > MAX_CARS) {
+      const keep = MAX_CARS / total;
+      for (const l of traffic) l.cars = l.cars.filter((_, i) => Math.floor((i + 1) * keep) > Math.floor(i * keep));
     }
   }
 
   // ---- The walk boundary: the ring blocks' facing lot lines, with police barriers where a street goes on --
-  const walk = rect(lotOf(-RING_R, 0).x1, lotOf(RING_R, 0).x0, lotOf(0, -RING_R).z1, lotOf(0, RING_R).z0);
+  // GTA round: west, the seawall's railing is the edge (0.5 m in from the wall's face).
+  const seawall = shore - PROMENADE;
+  const walk = rect(seawall + 0.5, lotOf(RING_X, 0).x0, lotOf(0, -RING_Z).z1, lotOf(0, RING_Z).z0);
   // The walls stand 0.65 m inside the line, just in front of the barriers (0.35 m in, legs ±0.25 m).
   const T = 2;
   const I = 0.65;
-  colliders.push(box(walk.x0 - T, walk.x0 + I, walk.z0 - T, walk.z1 + T), box(walk.x1 - I, walk.x1 + T, walk.z0 - T, walk.z1 + T));
-  colliders.push(box(walk.x0 - T, walk.x1 + T, walk.z0 - T, walk.z0 + I), box(walk.x0 - T, walk.x1 + T, walk.z1 - I, walk.z1 + T));
+  const walls = [
+    box(walk.x0 - T, walk.x0 + 0.2, walk.z0 - T, walk.z1 + T),
+    box(walk.x1 - I, walk.x1 + T, walk.z0 - T, walk.z1 + T),
+    box(walk.x0 - T, walk.x1 + T, walk.z0 - T, walk.z0 + I),
+    box(walk.x0 - T, walk.x1 + T, walk.z1 - I, walk.z1 + T),
+  ];
+  colliders.push(...walls);
+  carColliders.push(...walls);
+  // The waterfront: a stone seawall from the river up to the promenade, the promenade slab with its curb, a
+  // railing, trees and lamps. The river itself is one plane in City (below STREET_Y).
+  {
+    const zc = (extent.z0 + extent.z1) / 2;
+    const zl = extent.z1 - extent.z0;
+    solids.push({ x: (seawall + shore) / 2, y: -1.6, z: zc, w: PROMENADE, h: SLAB_TOP + 1.6, d: zl, color: "#a39c90", style: "plain" });
+    solids.push({ x: (seawall + shore) / 2, y: SLAB_TOP, z: zc, w: PROMENADE - 0.4, h: 0.004, d: zl, color: PAVE, style: "pave" });
+    curb(shore - 0.1, shore + 0.1, extent.z0, extent.z1);
+    solids.push({ x: seawall + 0.35, y: SLAB_TOP, z: zc, w: 0.08, h: 1.05, d: zl, color: "#2b2f33", style: "plain" });
+    solids.push({ x: seawall + 0.35, y: 1.0, z: zc, w: 0.12, h: 0.08, d: zl, color: "#3d4147", style: "plain" });
+    blocks.push({ x0: seawall, x1: shore, z0: extent.z0, z1: extent.z1, kind: "park" });
+    carColliders.push(box(seawall - T, shore, extent.z0 - T, extent.z1 + T));
+    const r = rngFor(seed, "promenade");
+    for (let z = extent.z0 + 8; z < extent.z1 - 8; z += 9) {
+      if (Math.round((z - extent.z0) / 9) % 3 === 0) addLamp(shore - 0.6, z, Math.PI / 2);
+      else if (r() < 0.75) addTree(seawall + PROMENADE * 0.45, z, r);
+    }
+  }
   const groundAt = (x: number, z: number) => {
     const fx = (x - C0.x0) / PX;
     const fz = (z - C0.z0) / PZ;
@@ -628,17 +812,20 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     for (const k2 of [-0.9, 0.9])
       solids.push({ x: alongX ? x + k2 : x, y, z: alongX ? z : z + k2, w: alongX ? 0.08 : 0.5, h: 0.8, d: alongX ? 0.5 : 0.08, color: "#e9e6df", style: "plain" });
   };
-  for (const s of [-WALK_R, 0, 1, WALK_R + 1]) {
+  for (let s = -WALK_Z; s <= WALK_Z + 1; s++) {
     const [sz0, sz1] = streetZ(s);
-    for (const x of [walk.x0 + 0.35, walk.x1 - 0.35]) for (let z = sz0 - SIDEWALK + 1.4; z < sz1 + SIDEWALK - 1; z += 2.6) barrier(x, z, false);
+    // Round 14: a gap over the travel lanes, so the moving cars pass (the boundary wall still holds the walker).
+    // GTA round: east only; the west edge is the river.
+    for (const x of [walk.x1 - 0.35])
+      for (let z = sz0 - SIDEWALK + 1.4; z < sz1 + SIDEWALK - 1; z += 2.6) if (z < sz0 + 2.5 || z > sz1 - 2.5) barrier(x, z, false);
   }
-  for (let a = -WALK_R; a <= WALK_R + 1; a++) {
+  for (let a = WEST; a <= WALK_X + 1; a++) {
     const [ax0, ax1] = avenueX(a);
-    for (const z of [walk.z0 + 0.35, walk.z1 - 0.35]) for (let x = ax0 - SIDEWALK + 1.4; x < ax1 + SIDEWALK - 1; x += 2.6) barrier(x, z, true);
+    for (const z of [walk.z0 + 0.35, walk.z1 - 0.35])
+      for (let x = ax0 - SIDEWALK + 1.4; x < ax1 + SIDEWALK - 1; x += 2.6) if (x < ax0 + 2.5 || x > ax1 - 3.3) barrier(x, z, true);
   }
 
   // ---- The skyline: plain boxes past the drawn blocks, hazier the further out -----------------------------
-  const extent = rect(avenueX(-RING_R)[0], avenueX(RING_R + 1)[1], streetZ(-RING_R)[0], streetZ(RING_R + 1)[1]);
   const far: Far[] = [];
   {
     const r = rngFor(seed, "skyline");
@@ -649,6 +836,7 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
       const z = extent.z0 - reach + r() * (extent.z1 - extent.z0 + 2 * reach);
       const out = Math.max(extent.x0 - x, x - extent.x1, extent.z0 - z, z - extent.z1);
       if (out < near) continue;
+      if (x < extent.x0 - 20 && x > extent.x0 - 380) continue; // GTA round: the river, ≈ 380 m wide, then the far shore
       const t = Math.min(1, (out - near) / (reach - near));
       const w = 20 + r() * 40;
       const tall = r();
@@ -658,6 +846,7 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
 
   // ---- Where am I (the walk chip) --------------------------------------------------------------------------
   const placeAt = (x: number, z: number): string | null => {
+    if (x < shore - 0.1) return "Waterfront promenade";
     const i = Math.floor((x - C0.x0) / PX);
     const j = Math.floor((z - C0.z0) / PZ);
     const lx = x - (C0.x0 + i * PX);
@@ -675,11 +864,28 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     const dz = Math.min(lz, blockD - lz);
     const dx = Math.min(lx, blockW - lx);
     if (dx < 6 && dz < 6) return both(ns, ea);
+    if (parkAt(i, j) && dx > SIDEWALK && dz > SIDEWALK) return `${st(j + 1).replace(/^W /, "")} Park`;
     return dx < dz ? av(ea) || null : st(ns) || null;
   };
 
+  const roads: CityGrid["roads"] = { avenues: [], streets: [] };
+  for (let a = WEST; a <= WALK_X + 1; a++) {
+    const [x0, x1] = avenueX(a);
+    roads.avenues.push({ a, x0, x1, name: names.avenue(a) });
+  }
+  for (let s = -WALK_Z; s <= WALK_Z + 1; s++) {
+    const [z0, z1] = streetZ(s);
+    roads.streets.push({ s, z0, z1, name: names.street(s) });
+  }
+
   return {
     seed,
+    traffic,
+    blocks,
+    roads,
+    carColliders,
+    spawns,
+    water: { x: seawall },
     solids,
     glows,
     cyls,
@@ -694,7 +900,7 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     extent,
     centre: [(extent.x0 + extent.x1) / 2, (extent.z0 + extent.z1) / 2],
     names,
-    counts: { buildings, blocks: (2 * RING_R + 1) ** 2, towers },
+    counts: { buildings, blocks: blocks.length, towers },
     groundAt,
     placeAt,
   };
