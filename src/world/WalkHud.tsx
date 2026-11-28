@@ -1,5 +1,9 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useStore } from "../store";
+
+// GTA round (2026-11-29): the minimap and the full map (M), a lazy chunk: loaded on the first walk, never in
+// office view, so the main bundle only grows by this line and the speedometer's markup.
+const MapHud = lazy(() => import("./MapHud"));
 
 // Roadmap step 2a-ii: the walk-mode buttons and hints, over the scene (DOM, not 3D). Static, not lazy:
 // it must catch V before the WalkControls chunk has loaded. The walking itself is in WalkControls.tsx.
@@ -51,9 +55,21 @@ export function WalkHud() {
     const t = s.walkTarget;
     if (!t) return null;
     if (t.kind === "desk") return "Sit down · office view";
+    if (t.kind === "car") return "Get in"; // GTA round
     const name = s.snapshot?.departments.find((d) => d.id === t.id)?.name;
-    return name ? `Open ${name}` : null;
+    if (!name) return null;
+    // Round 14 (R8): the team's state, from the same snapshot as the ✋ line. Still one string, so zustand
+    // only re-renders when it changes.
+    let working = 0;
+    let asks = 0;
+    for (const task of s.snapshot?.tasks ?? []) {
+      if (task.departmentId !== t.id) continue;
+      if (task.status === "working") working++;
+      if (task.approval) asks++;
+    }
+    return `Open ${name}${working ? ` · ${working} working` : ""}${asks ? ` · ✋ ${asks}` : ""}`;
   });
+  const driving = useStore((s) => s.driving);
   const [locked, setLocked] = useState(false);
   const [allowed] = useState(canWalk);
 
@@ -121,15 +137,33 @@ export function WalkHud() {
         ⬅ Office view
       </button>
       {/* Fades 6 s into each lock (the key restarts the animation); shown in full while unlocked. */}
-      <div key={locked ? "l" : "u"} className={locked ? "walk-hint walk-hint--fade" : "walk-hint"}>
-        WASD move · Shift run · mouse look · ← → turn · E use · R desk · V back
+      <div key={`${locked ? "l" : "u"}${driving ? "d" : ""}`} className={locked ? "walk-hint walk-hint--fade" : "walk-hint"}>
+        {driving
+          ? "W/↑ gas · S/↓ brake, reverse · A D steer · Space handbrake · C camera · E get out · M map · V back"
+          : "WASD move · Shift run · mouse look · ← → turn · E use · M map · R desk · V back"}
       </div>
       {/* Just under the centre dot: the toasts (fixed, bottom-centre) would cover it lower down. */}
-      {use && (
+      {use && !driving && (
         <div className="walk-use" role="status">
           <kbd>E</kbd> {use}
         </div>
       )}
+      {/* GTA round: the speedometer. WalkControls writes the number and gear straight into these (no re-render). */}
+      {driving && (
+        <div className="drive-hud" aria-hidden>
+          <span id="drive-speed" className="drive-hud__speed">
+            0
+          </span>
+          <small>km/h</small>
+          <span id="drive-gear" className="drive-hud__gear">
+            N
+          </span>
+          <span id="drive-note" className="drive-hud__note" />
+        </div>
+      )}
+      <Suspense fallback={null}>
+        <MapHud />
+      </Suspense>
       {note && <div className="walk-note">{note}</div>}
       {place && (
         <div className="walk-place" role="status">

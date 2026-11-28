@@ -4,7 +4,9 @@ import { buildLayout } from "../layout";
 import { useStore } from "../store";
 import { buildCityBlock, checkBlock, type CityBlock, type LotUse, type Rect, type Slot } from "./cityBlock";
 import { citySeedFor } from "./rng";
+import { buildCityGrid } from "./cityGrid";
 import { signalAt } from "./signals";
+import { checkTraffic, type TrafficCheck } from "./traffic";
 
 // ?plan (lazy chunk, roadmap 3a-i): a flat 2D map of the generated street block, top-right of the scene, with
 // checkBlock's problems underneath. It's the only importer of cityBlock.ts and rng.ts, so the city code stays
@@ -53,6 +55,26 @@ export default function PlanDebug({ departments, companyName }: { departments: D
     }
     return out;
   }, [block, layout, seed]);
+  // Round 14 (R3): the moving traffic, simulated headless for 600 s. buildCityGrid, not cityFor: this layout is
+  // PlanDebug's own object, and taking cityFor's one-grid cache would make City and WalkControls rebuild theirs.
+  const traffic = useMemo(() => {
+    const t0 = performance.now();
+    const grid = buildCityGrid(layout, seed);
+    const offsets = grid.intersections.map((i) => i.offset);
+    const result: TrafficCheck = checkTraffic(grid.traffic, offsets, 600);
+    return { ...result, ms: Math.round(performance.now() - t0) };
+  }, [layout, seed]);
+  const trafficProblems = (
+    [
+      ["overlaps", traffic.overlaps],
+      ["red-runs", traffic.redRuns],
+      ["conflicts", traffic.conflicts],
+      ["stalls", traffic.stalls],
+    ] as const
+  )
+    .filter(([, n]) => n > 0)
+    .map(([what, n]) => `traffic: ${n} ${what}`);
+  const allProblems = [...problems, ...trafficProblems];
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -66,7 +88,10 @@ export default function PlanDebug({ departments, companyName }: { departments: D
     <div className="plan-debug" aria-hidden="true">
       <canvas ref={canvas} />
       <div className="plan-debug__line">
-        seed {block.seed} · {block.lots.length} lots · {block.slots.length} slots · {problems.length} problem{problems.length === 1 ? "" : "s"}
+        seed {block.seed} · {block.lots.length} lots · {block.slots.length} slots · {allProblems.length} problem{allProblems.length === 1 ? "" : "s"}
+      </div>
+      <div className="plan-debug__line">
+        traffic: {traffic.cars} cars · {traffic.overlaps} overlaps · {traffic.redRuns} red-runs · {traffic.conflicts} conflicts · {traffic.stalls} stalls ({traffic.seconds} s in {traffic.ms} ms)
       </div>
       <div className="plan-debug__line">
         {block.names.street} · {block.names.avenue}
@@ -79,7 +104,7 @@ export default function PlanDebug({ departments, companyName }: { departments: D
           </span>
         ))}
       </div>
-      {problems.map((p) => (
+      {allProblems.map((p) => (
         <div key={p} className="plan-debug__line plan-debug__problem">
           {p}
         </div>
