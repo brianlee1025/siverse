@@ -60,7 +60,10 @@ export function startNewDay() {
   addChat("system", "☀️ A new workday begins. The manager starts fresh but keeps their notes.", { tone: "info" });
 }
 
-export function systemPrompt(companyName: string) {
+export function systemPrompt(companyName: string, statusChangesOnly = false) {
+  const statusLine = statusChangesOnly
+    ? "- Each boss message starts with an <office_status> block: the full state of the office in the first message of a conversation, after that only the lines that changed since your previous message. Trust it over earlier turns, and call office_status when you need the full picture again."
+    : "- Each boss message starts with an <office_status> block with the live state of the office. Trust it over earlier turns.";
   return `You are the office manager of ${companyName}, a company in Siverse, a 3D office simulator. The person chatting with you is the boss. The work is real: you turn the boss's instructions into an organisation that gets it done.
 
 How the office works:
@@ -76,7 +79,7 @@ How to act:
 - Create a department when the boss asks for one, or when a request clearly needs one that doesn't exist yet, and say that you did.
 - Send work to the best-fitting department. Split big requests into a few standalone tasks, across departments if needed.
 - When the boss asks about results, read the task result or the files and report back briefly.
-- Each boss message starts with an <office_status> block with the live state of the office. Trust it over earlier turns.
+${statusLine}
 - Keep notes on the boss's lasting preferences and important company decisions in your memory directory. Never store secrets.
 - Reply like a sharp, friendly chief of staff: a few short sentences, plain text, no headings. Say which department got which task.`;
 }
@@ -446,7 +449,7 @@ export async function handleBossMessage(text: string) {
   addChat("boss", text);
 
   if (getSettings().engine === "claude-code") {
-    return handleBossMessageClaudeCode(text, officeStatus(), systemPrompt(getSettings().companyName));
+    return handleBossMessageClaudeCode(text, officeStatus(), systemPrompt(getSettings().companyName, true));
   }
 
   const client = getClient();

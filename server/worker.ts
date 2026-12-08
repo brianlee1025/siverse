@@ -170,6 +170,7 @@ export async function runWorker(
     task.usage.inputTokens += last.usage.input_tokens;
     task.usage.outputTokens += last.usage.output_tokens;
     task.usage.cacheReadTokens += last.usage.cache_read_input_tokens ?? 0;
+    task.usage.cacheWriteTokens = (task.usage.cacheWriteTokens ?? 0) + (last.usage.cache_creation_input_tokens ?? 0);
     changed();
 
     // Never run the tools of a turn that was cut off or declined.

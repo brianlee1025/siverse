@@ -44,6 +44,7 @@ export interface TaskUsage {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens?: number; // input written to the prompt cache; missing in tasks saved before it was counted
 }
 
 // Who does the office's work. "api": Siverse's own agents on the Claude API, billed to an
@@ -221,8 +222,8 @@ export interface Snapshot {
 export type ServerMessage = { type: "snapshot"; data: Snapshot };
 
 export const MODEL_OPTIONS = [
-  { id: "claude-opus-5-5", label: "Claude Opus 5.5 (default)" },
-  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 (cheaper)" },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5 (default for the manager)" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 (cheaper, default for workers)" },
   { id: "claude-haiku-4-5", label: "Claude Haiku 4.5 (cheapest)" },
   { id: "claude-fable-5-1", label: "Claude Fable 5.1 (most capable)" },
 ] as const;

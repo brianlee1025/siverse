@@ -30,6 +30,12 @@ import { changed } from "./store";
 const ACTIVITY_LINES = 8;
 const READ_ONLY_TOOLS = ["Read", "Glob", "Grep"];
 const WEB_TOOLS = ["WebSearch", "WebFetch"];
+// The only built-in tools a worker is given (`--tools`). --disallowedTools alone still sends every
+// other tool's definition with each request: about 15k extra input tokens per request.
+const BUILT_IN_TOOLS = [...READ_ONLY_TOOLS, "Write", "Edit", "TodoWrite"];
+// A cost guard: a worker that hasn't finished after this many turns stops (resultError explains it).
+const MAX_TURNS = 60;
+const MAX_TURNS_CODE = 120;
 // Never needed for office work, and some can reach beyond the folders above. Approved commands
 // don't need a shell either: Siverse runs them (server/commands.ts) through run_command.
 const NEVER = ["Bash", "BashOutput", "KillShell", "Task", "NotebookEdit", "SlashCommand"];
@@ -41,7 +47,7 @@ function prompt(task: Task, department: Department, departmentDir: string, notes
   const commands = commandsBrief(department);
   const myNotes = employee
     ? `
-- Your own notes are in ${myNotesDir}. Only you use them: what you know about your area, and a log of the tasks you have done. Read them before you start and build on your earlier work. Before you finish, add this task to your log (log.md: date, task, what you made and where) and update what you know about your area. Put what the whole department should know in the department's notes instead.`
+- Your own notes are in ${myNotesDir}. Only you use them: notes.md holds what you know about your area, log.md a log of the tasks you have done. Read notes.md before you start and build on your earlier work; open log.md or earlier deliverables only when the task needs them. Before you finish, add this task to log.md (one line: date, task, what you made and where; keep only the last 30 lines) and update notes.md if you learned something lasting. Put what the whole department should know in the department's notes instead.`
     : "";
   return `You are ${task.workerName}, working in the ${department.name} department of ${companyName}, a company in Siverse, an office simulator where a real person is the boss and the work is real. The office manager hands you tasks from the boss.
 
@@ -53,7 +59,7 @@ Where things are:
 - Your working folder is the current directory: ${departmentDir}
   Save every deliverable here, with paths relative to it. Use Markdown (.md) for documents and the right extension for code or data. If a task produces several files, put them in a folder named after the task.
 - The company drive, with every department's work, is ${DRIVE_DIR}. You may read anything there, but only write in your own folder.${department.codeAccess ? codeAccessNote() : ""}
-- Your department's notes are in ${notesDir}. Read every file there before you start: they hold the boss's preferences and lessons from earlier tasks. Before you finish, update them (for example notes.md): what the boss wants, decisions, recurring facts, mistakes to avoid. Keep them short and current, and remove anything that is no longer true. Never store secrets.${myNotes}
+- Your department's notes are in ${notesDir}. Read notes.md there before you start: it holds the boss's preferences and lessons from earlier tasks. Open other files there only if notes.md points to them or the task needs them (if there is no notes.md yet, read what is there and fold it into a new notes.md). Before you finish, update notes.md only if you learned something lasting: what the boss wants, decisions, recurring facts, mistakes to avoid. Keep it short and current, and remove anything that is no longer true. Never store secrets.${myNotes}
 
 How to work:
 - Do the task for real, with the tools you have.
@@ -169,6 +175,8 @@ export async function runClaudeCodeWorker(
     args: [
       "--model", department.model ?? getSettings().workerModel,
       ...(department.effort ? ["--effort", department.effort] : []),
+      "--tools", [...BUILT_IN_TOOLS, ...(department.webAccess ? WEB_TOOLS : [])].join(","),
+      "--max-turns", String(department.codeAccess ? MAX_TURNS_CODE : MAX_TURNS),
       "--allowedTools", ...allowed,
       "--disallowedTools", ...denied,
       "--add-dir", notesDir,
@@ -208,6 +216,7 @@ export async function runClaudeCodeWorker(
   task.usage.inputTokens += result.usage?.input_tokens ?? 0;
   task.usage.outputTokens += result.usage?.output_tokens ?? 0;
   task.usage.cacheReadTokens += result.usage?.cache_read_input_tokens ?? 0;
+  task.usage.cacheWriteTokens = (task.usage.cacheWriteTokens ?? 0) + (result.usage?.cache_creation_input_tokens ?? 0);
   // Follow-ups add to the same task.
   if (typeof result.total_cost_usd === "number") task.costUsd = (task.costUsd ?? 0) + result.total_cost_usd;
   changed();
