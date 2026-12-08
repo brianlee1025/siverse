@@ -129,7 +129,7 @@ export interface StreamEvent {
   result?: string;
   total_cost_usd?: number;
   num_turns?: number;
-  usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
+  usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
   // type "rate_limit_event": the account's plan usage, reported on every run.
   rate_limit_info?: RateLimitInfo;
 }

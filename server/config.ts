@@ -32,6 +32,8 @@ export const DEMO_MODE = process.env.SIVERSE_DEMO === "1";
 export const MAX_CONCURRENT_WORKERS = Math.max(1, Number(process.env.MAX_CONCURRENT_WORKERS ?? 4));
 
 export const DEFAULT_MODEL = "claude-opus-5-5";
+// Workers do most of the office's work, so they default to the cheaper model; Opus stays a choice.
+export const DEFAULT_WORKER_MODEL = "claude-sonnet-5-5";
 
 // Agent loop limits: one "iteration" is one API request. Workers do real multi-step work,
 // so they get more room; the manager mostly routes and should answer quickly.

@@ -3,7 +3,7 @@ import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import type { Engine, SettingsView } from "../shared/types";
 import { findClaudeCli } from "./claudeCli";
-import { DATA_DIR, DEFAULT_MODEL, DEMO_MODE } from "./config";
+import { DATA_DIR, DEFAULT_MODEL, DEFAULT_WORKER_MODEL, DEMO_MODE } from "./config";
 
 interface StoredSettings {
   companyName: string;
@@ -21,7 +21,7 @@ let settings: StoredSettings = {
   aiOffice: false,
   engine: "api",
   managerModel: DEFAULT_MODEL,
-  workerModel: DEFAULT_MODEL,
+  workerModel: DEFAULT_WORKER_MODEL,
 };
 let client: Anthropic | null = null;
 

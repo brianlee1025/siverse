@@ -16,22 +16,46 @@ const SESSION_FILE = path.join(DATA_DIR, "manager-claude-code.json");
 const MCP_CONFIG_FILE = path.join(DATA_DIR, "manager-mcp.json");
 const MCP_SERVER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "siverse-mcp.mjs");
 
-function readSessionId(): string | null {
+interface Session {
+  sessionId: string;
+  lastStatus?: string; // the office status as the conversation last saw it
+}
+
+function readSession(): Session | null {
   try {
-    return JSON.parse(fs.readFileSync(SESSION_FILE, "utf8")).sessionId ?? null;
+    const session = JSON.parse(fs.readFileSync(SESSION_FILE, "utf8"));
+    return session.sessionId ? session : null;
   } catch {
     return null;
   }
 }
 
-function writeSessionId(sessionId: string | null) {
+function writeSession(session: Session | null) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (sessionId) fs.writeFileSync(SESSION_FILE, JSON.stringify({ sessionId }));
+  if (session) fs.writeFileSync(SESSION_FILE, JSON.stringify(session));
   else fs.rmSync(SESSION_FILE, { force: true });
 }
 
 export function forgetClaudeCodeManager() {
-  writeSessionId(null);
+  writeSession(null);
+}
+
+/**
+ * The office status for the next boss message. A resumed conversation keeps every earlier message,
+ * so sending the whole status each time would pile up one copy per message: after the first one,
+ * only the lines that changed are sent.
+ */
+export function statusUpdate(status: string, lastStatus: string | undefined): string {
+  if (lastStatus === undefined) return status;
+  const before = new Set(lastStatus.split("\n"));
+  const after = new Set(status.split("\n"));
+  const added = [...after].filter((line) => !before.has(line));
+  const removed = [...before].filter((line) => !after.has(line) && !line.startsWith("Local time now:"));
+  return [
+    "Only what changed since your last message (call office_status for the full picture):",
+    ...(added.length ? ["Now:", ...added] : []),
+    ...(removed.length ? ["No longer:", ...removed] : []),
+  ].join("\n");
 }
 
 function writeMcpConfig() {
@@ -101,20 +125,22 @@ export async function handleBossMessageClaudeCode(text: string, officeStatus: st
   writeMcpConfig();
   const notes = `Your notes about the boss and the company are files in ${COMPANY_MEMORY_DIR}. Read them at the start of a conversation, and update them when you learn a lasting preference or decision. Never store secrets.`;
 
-  const run = (resume: string | null) =>
+  const run = (session: Session | null) =>
     runClaudeCli({
       cwd: DESK_DIR,
-      prompt: `<office_status>\n${officeStatus}\n</office_status>\n\n${text}`,
+      prompt: `<office_status>\n${statusUpdate(officeStatus, session?.lastStatus)}\n</office_status>\n\n${text}`,
       args: [
         "--model", getSettings().managerModel,
         "--append-system-prompt", `${instructions}\n\n${notes}\n\nYour office tools are the siverse MCP tools. Use them to act; don't just describe what you would do.`,
         "--mcp-config", MCP_CONFIG_FILE,
         "--strict-mcp-config",
+        // Only these built-in tools are sent to the model; MCP tools are unaffected.
+        "--tools", "Read,Glob,Grep,Write,Edit",
         "--allowedTools", "mcp__siverse", "Read", "Glob", "Grep", "Write", "Edit",
         "--disallowedTools", "Bash", "BashOutput", "KillShell", "Task", "NotebookEdit", "WebSearch", "WebFetch", "SlashCommand",
         ...protectedFileRules(),
         "--add-dir", COMPANY_MEMORY_DIR,
-        ...(resume ? ["--resume", resume] : []),
+        ...(session ? ["--resume", session.sessionId] : []),
       ],
       signal: new AbortController().signal,
       onEvent: (event: StreamEvent) => {
@@ -135,18 +161,18 @@ export async function handleBossMessageClaudeCode(text: string, officeStatus: st
     });
 
   try {
-    const previous = readSessionId();
+    const previous = readSession();
     let result: StreamEvent;
     try {
       result = await run(previous);
     } catch (error) {
       // The saved conversation may be gone (cleared by Claude Code): start a new one.
       if (!previous) throw error;
-      writeSessionId(null);
+      writeSession(null);
       reply.text = "";
       result = await run(null);
     }
-    if (result.session_id) writeSessionId(result.session_id);
+    if (result.session_id) writeSession({ sessionId: result.session_id, lastStatus: officeStatus });
     if (result.is_error || result.subtype !== "success") throw new ClaudeCliError(resultError(result));
     // The final text is also in `result`; keep the streamed text when there was some.
     reply.text = reply.text.trim() || (result.result ?? "").trim() || "Done.";

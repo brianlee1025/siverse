@@ -247,6 +247,7 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
             {task.id} · {task.usage.inputTokens.toLocaleString()} in / {task.usage.outputTokens.toLocaleString()} out
             tokens
             {task.usage.cacheReadTokens ? ` · ${task.usage.cacheReadTokens.toLocaleString()} cached` : ""}
+            {task.usage.cacheWriteTokens ? ` · ${task.usage.cacheWriteTokens.toLocaleString()} written to cache` : ""}
             {task.engine === "claude-code" &&
               ` · ran on Claude Code (your plan)${
                 typeof task.costUsd === "number" ? `, about $${task.costUsd.toFixed(2)} if it had used the API` : ""
