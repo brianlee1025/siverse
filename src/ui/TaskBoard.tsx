@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { Department, Snapshot, Task } from "../../shared/types";
-import { isClaudeCode } from "../../shared/types";
+import { ASSISTANT_NAME, isWatched } from "../../shared/types";
 import {
   FAILURE_CHIP,
   failureKind,
@@ -30,16 +30,17 @@ export function TaskBoard({ snapshot }: { snapshot: Snapshot }) {
   const seenFailed = useStore((s) => s.seenFailed);
   const selectTask = useStore((s) => s.selectTask);
   const aiOffice = snapshot.settings.aiOffice;
+  const assistant = ASSISTANT_NAME[snapshot.settings.assistant];
   // While the AI office is off the prop hides office tasks, but running ones carry on and may ask for an OK.
   // Read from the raw store; primitives only, so these don't re-render the board on every snapshot.
   const hiddenRunning = useStore((s) =>
-    aiOffice ? 0 : (s.snapshot?.tasks.filter((t) => !isClaudeCode(t) && (t.status === "working" || t.status === "queued")).length ?? 0),
+    aiOffice ? 0 : (s.snapshot?.tasks.filter((t) => !isWatched(t) && (t.status === "working" || t.status === "queued")).length ?? 0),
   );
-  const hiddenAsking = useStore((s) => (aiOffice ? 0 : (s.snapshot?.tasks.filter((t) => !isClaudeCode(t) && t.approval).length ?? 0)));
-  const firstAsking = useStore((s) => (aiOffice ? undefined : s.snapshot?.tasks.find((t) => !isClaudeCode(t) && t.approval)?.id));
+  const hiddenAsking = useStore((s) => (aiOffice ? 0 : (s.snapshot?.tasks.filter((t) => !isWatched(t) && t.approval).length ?? 0)));
+  const firstAsking = useStore((s) => (aiOffice ? undefined : s.snapshot?.tasks.find((t) => !isWatched(t) && t.approval)?.id));
   const departments = new Map(snapshot.departments.map((d) => [d.id, d]));
-  const officeDepartments = snapshot.departments.filter((d) => !isClaudeCode(d));
-  const officeTasks = snapshot.tasks.filter((t) => !isClaudeCode(t));
+  const officeDepartments = snapshot.departments.filter((d) => !isWatched(d));
+  const officeTasks = snapshot.tasks.filter((t) => !isWatched(t));
   const now = Date.now();
   const recentFail = (t: Task) => t.status === "failed" && now - (t.finishedAt ?? 0) < NEEDS_YOU_WINDOW_MS;
   // "Needs you": waiting for an OK, or failed lately and not opened yet. Shown there only, not twice.
@@ -61,7 +62,9 @@ export function TaskBoard({ snapshot }: { snapshot: Snapshot }) {
     .filter((t) => t.status !== "working" && t.status !== "queued" && !needsYouIds.has(t.id))
     .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
     .slice(0, 25);
-  const claudeCodeLive = snapshot.tasks.filter((t) => isClaudeCode(t) && t.status === "working");
+  const watchedDepartments = snapshot.departments.filter(isWatched);
+  const { projectsNotShown } = snapshot.live;
+  const watchedLive = snapshot.tasks.filter((t) => isWatched(t) && t.status === "working");
   // The clock doesn't run while the AI office is off, so say which recurring tasks fell due meanwhile.
   const overdue = aiOffice
     ? []
@@ -103,7 +106,7 @@ export function TaskBoard({ snapshot }: { snapshot: Snapshot }) {
   return (
     <aside className="board" aria-label="Departments and tasks">
       <header className="panel-header">
-        <strong>{aiOffice ? "Departments" : "Claude Code"}</strong>
+        <strong>{aiOffice ? "Departments" : assistant}</strong>
         <div className="panel-header__actions">
           {aiOffice && (
             <button className="btn btn--ghost btn--sm" onClick={() => openModal({ type: "department", departmentId: null })}>
@@ -145,9 +148,9 @@ export function TaskBoard({ snapshot }: { snapshot: Snapshot }) {
                 ; missed runs aren't made up.
               </p>
             )}
-            {claudeCodeLive.length === 0 && (
+            {watchedLive.length === 0 && watchedDepartments.length === 0 && (
               <p className="muted board__empty">
-                Nothing running right now. Your Claude Code sessions and their subagents show up here while they work.
+                Nothing running right now. Your {assistant} sessions and their subagents show up here while they work.
               </p>
             )}
           </>
@@ -201,7 +204,40 @@ export function TaskBoard({ snapshot }: { snapshot: Snapshot }) {
             )
           }
         />
-        <TaskSection title="⚡ Claude Code, live" tasks={claudeCodeLive} departments={departments} />
+        <TaskSection title={`⚡ ${assistant}, live`} tasks={watchedLive} departments={departments} />
+        {watchedDepartments.length > 0 && (
+          <section className="task-section">
+            <h4 className="task-section__head">
+              <span>
+                ⚡ {assistant} departments <span className="muted">{watchedDepartments.length}</span>
+              </span>
+            </h4>
+            <ul className="dept-list">
+              {watchedDepartments.map((d) => (
+                <li key={d.id}>
+                  <button className="dept-row" onClick={() => openModal({ type: "department", departmentId: d.id })}>
+                    <span className="dot" style={{ background: d.color }} />
+                    <span className="dept-row__name">
+                      {d.name}
+                      {d.recentChats?.[0] && <small>{d.recentChats[0].title}</small>}
+                    </span>
+                    {d.recentCount ? (
+                      <span className="dept-row__count" title="Chats in the last two weeks">
+                        {d.recentCount} chat{d.recentCount === 1 ? "" : "s"}
+                      </span>
+                    ) : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {projectsNotShown > 0 && (
+              <p className="muted tiny">
+                {projectsNotShown} more project{projectsNotShown === 1 ? "" : "s"} with older chats. The office shows the
+                most recent departments; moving projects together makes room.
+              </p>
+            )}
+          </section>
+        )}
         <TaskSection title="Working" tasks={working} departments={departments} allTasks={snapshot.tasks} />
         <TaskSection title="Waiting for a desk" tasks={queued} departments={departments} notes={waitReasons(snapshot)} />
         <TaskSection title="Recent" tasks={finished} departments={departments} skipped={skipped} />
@@ -311,7 +347,7 @@ function TaskSection({
                 <span className="pill pill--ask">Needs your OK</span>
               ) : (
                 <span className={`pill pill--${task.status}`}>
-                  {isClaudeCode(task) && task.status === "working" ? "Live" : STATUS_LABEL[task.status]}
+                  {isWatched(task) && task.status === "working" ? "Live" : STATUS_LABEL[task.status]}
                 </span>
               )}
             </span>

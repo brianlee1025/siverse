@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { parseEnv } from "node:util";
 import type { ApprovedCommand, AskFirst, CommandRun, CommandView, Department, Task } from "../shared/types";
 import { shorten } from "./claude";
-import { hideFromClaudeCode } from "./claudeCli";
+import { hideFromRuns } from "./claudeCli";
 import { DATA_DIR, DRIVE_DIR, ROOT_DIR } from "./config";
 import { resolveInside } from "./drive";
 import { OfficeError } from "./office";
@@ -195,7 +195,7 @@ function secretValues(command: ApprovedCommand): Record<string, string> {
 }
 
 // Claude Code runs (manager and workers) never get any command's secrets in their environment.
-hideFromClaudeCode(() => state.commands.flatMap((c) => c.secrets));
+hideFromRuns(() => state.commands.flatMap((c) => c.secrets));
 
 // ---- view ------------------------------------------------------------------------------------
 

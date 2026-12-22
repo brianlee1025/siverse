@@ -2,13 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ApprovedCommand, ChatMessage, ChatRole, Department, Employee, FeedItem, Schedule, Snapshot, Task } from "../shared/types";
-import { isClaudeCode } from "../shared/types";
+import { isWatched } from "../shared/types";
 import { isInstalled as claudeCodeHooksInstalled } from "./claudeCodeHooks";
+import { codexLogsExist } from "./codexLogs";
 import { DATA_DIR, MAX_CONCURRENT_WORKERS } from "./config";
 import { commandViews } from "./commands";
 import { managerUsageView } from "./managerUsage";
 import { planView } from "./planUsage";
-import { settingsView } from "./settings";
+import { currentAssistant, getSettings, settingsView } from "./settings";
 
 interface PersistedState {
   departments: Department[];
@@ -26,14 +27,18 @@ const SNAPSHOT_CHAT = 200;
 export const state: PersistedState = { departments: [], employees: [], tasks: [], schedules: [], commands: [], chat: [] };
 export const managerStatus = { busy: false, activity: null as string | null };
 
-// What your Claude Code sessions are doing. Kept in memory only: it mirrors live sessions,
-// and Claude Code sends fresh events as soon as you use it again after a restart.
-export const claudeCodeLive = { lastEventAt: null as number | null, feed: [] as FeedItem[] };
+// What your own chats are doing. Kept in memory only: it mirrors live sessions, and fresh events
+// arrive as soon as you use the assistant again after a restart.
+export const live = { lastEventAt: null as number | null, feed: [] as FeedItem[], projectsNotShown: 0 };
 
 let hooksCheck = { at: 0, installed: false };
 function hooksInstalled() {
   if (Date.now() - hooksCheck.at > 10_000) hooksCheck = { at: Date.now(), installed: claudeCodeHooksInstalled() };
   return hooksCheck.installed;
+}
+/** Whether the office is watching the current assistant. */
+export function connected() {
+  return currentAssistant() === "codex" ? getSettings().codexConnected && codexLogsExist() : hooksInstalled();
 }
 export function forgetHooksCheck() {
   hooksCheck.at = 0;
@@ -93,8 +98,8 @@ export function saveNow() {
   const tmp = `${STATE_FILE}.${process.pid}.tmp`;
   const persisted: PersistedState = {
     ...state,
-    departments: state.departments.filter((d) => !isClaudeCode(d)),
-    tasks: state.tasks.filter((t) => !isClaudeCode(t)),
+    departments: state.departments.filter((d) => !isWatched(d)),
+    tasks: state.tasks.filter((t) => !isWatched(t)),
   };
   const started = performance.now();
   const json = JSON.stringify(persisted);
@@ -129,7 +134,7 @@ export function snapshot(): Snapshot {
     chat: state.chat.slice(-SNAPSHOT_CHAT),
     manager: { ...managerStatus, usage: managerUsageView() },
     maxConcurrentWorkers: MAX_CONCURRENT_WORKERS,
-    claudeCode: { hooksInstalled: hooksInstalled(), ...claudeCodeLive },
+    live: { connected: connected(), found: currentAssistant() === "claude" || codexLogsExist(), ...live },
     plan: planView(),
   };
 }
@@ -160,11 +165,11 @@ export function nextDepartmentColor() {
   return PALETTE.find((c) => !used.has(c)) ?? PALETTE[state.departments.length % PALETTE.length];
 }
 
-/** Finds an office department (not a Claude Code project) by id or case-insensitive name. */
+/** Finds an office department (not a watched project) by id or case-insensitive name. */
 export function findDepartment(ref: string): Department | undefined {
   const needle = ref.trim().toLowerCase();
   return state.departments.find(
-    (d) => !isClaudeCode(d) && (d.id === needle || d.name.toLowerCase() === needle || d.id === slugify(ref)),
+    (d) => !isWatched(d) && (d.id === needle || d.name.toLowerCase() === needle || d.id === slugify(ref)),
   );
 }
 

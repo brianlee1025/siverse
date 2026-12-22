@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import { PerspectiveCamera } from "@react-three/drei";
-import { AdditiveBlending, DoubleSide, type Group, type PerspectiveCamera as PerspectiveCameraImpl } from "three";
-import { STREET_Y, walkSpot, ZONE_D, ZONE_W, type OfficeLayout } from "../layout";
+import { AdditiveBlending, CanvasTexture, Color, DoubleSide, type Group, type PerspectiveCamera as PerspectiveCameraImpl } from "three";
+import { STREET_Y, walkSpot, ZONE_D, ZONE_W, type OfficeLayout, type Zone } from "../layout";
 import { useStore, type WalkTarget } from "../store";
 import { motion } from "../motion";
 import { buildColliders, moveWithCollisions, PLAYER_R, type Box } from "./colliders";
@@ -11,6 +11,7 @@ import { citySeedFor } from "./rng";
 import { carBoxesNear, live } from "./traffic";
 import { isTyping } from "./WalkHud";
 import { createBody } from "./Body";
+import { inCab, lift, liftDoor, resetLift, stepLift } from "./lift";
 import { carBox, drive, ensureCars, exitSpots, forward, stepCar, TOP, type DriveInput } from "./drive";
 
 // Roadmap step 2a-ii: first-person walking (lazy chunk, loaded on the first walk). Its own camera, so the
@@ -42,6 +43,23 @@ const BONNET = { ahead: 0.55, up: 1.12 };
 // Step 2b-i, "E to use": the boss's chair sits at (cx − 0.6, cz − 0.6) behind the desk; coming round the
 // desk's end gets you to 1.45 m, so 1.6. A zone counts with half the corridor in front (0.9) and 0.4 at
 // the sides; zones never overlap (1.8 m gaps), so you stand in at most one.
+// The waypoint's beam: brighter than white, so it blooms, and fading out towards the top.
+const BEAM_COLOR = new Color("#e24bd0").multiplyScalar(1.8);
+let fade: CanvasTexture | null = null;
+function beamFade(): CanvasTexture {
+  if (fade) return fade;
+  const canvas = document.createElement("canvas");
+  canvas.width = 2;
+  canvas.height = 128;
+  const g = canvas.getContext("2d")!;
+  const grad = g.createLinearGradient(0, 128, 0, 0);
+  grad.addColorStop(0, "#ffffff");
+  grad.addColorStop(0.35, "#777777");
+  grad.addColorStop(1, "#000000");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 2, 128);
+  return (fade = new CanvasTexture(canvas));
+}
 const DESK_REACH = 1.6;
 const ZONE_FRONT_MARGIN = 0.9;
 const ZONE_SIDE_MARGIN = 0.4;
@@ -78,7 +96,9 @@ function nearCache(list: () => Box[], r: number, move: number) {
   };
 }
 
-export default function WalkControls({ layout, name }: { layout: OfficeLayout; name: string }) {
+/** `layout` is the floor you're on, drawn at ground level like every floor; `floors` is the whole building. */
+export default function WalkControls({ layout, floors, name }: { layout: OfficeLayout; floors: OfficeLayout[]; name: string }) {
+  const ground = floors[0];
   const cam = useRef<PerspectiveCameraImpl>(null);
   // Round 13 (R6): look speed, field of view, invert up/down. Read through a ref so the [gl] effect never re-runs.
   const prefs = useStore((s) => s.walkPrefs);
@@ -87,7 +107,9 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
   // Round 13 (R5): the 📍 chip names the street you stand on. One seed formula (citySeedFor), as ?plan.
   // City round: the whole grid (the same cached one City draws) gives the names, the ground and the colliders.
   const citySeed = useStore((s) => s.citySeed);
-  const grid = useMemo(() => cityFor(layout, citySeedFor(name, citySeed)), [layout, name, citySeed]);
+  const grid = useMemo(() => cityFor(ground, citySeedFor(name, citySeed)), [ground, name, citySeed]);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const gridRef = useRef(grid);
   gridRef.current = grid;
   useEffect(() => {
@@ -122,17 +144,19 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
   const beam = useRef<Group>(null);
 
   // Spawn beside the boss's desk at eye height, facing the middle of the departments.
-  const spawn = useMemo(() => {
-    const [bx, bz] = layout.boss.center;
+  const desk = useMemo(() => {
+    const [bx, bz] = (ground.boss as Zone).center;
     const x = bx + 0.9;
     const z = bz + 1.6;
-    const { minX, maxX, minZ, maxZ } = layout.focus;
+    const { minX, maxX, minZ, maxZ } = ground.focus;
     const tx = (minX + maxX) / 2;
     const tz = (minZ + maxZ) / 2;
     return { x, z, yaw: Math.atan2(-(tx - x), -(tz - z)) };
-  }, [layout]);
-  const spawnRef = useRef(spawn); // for R, whose key effect only depends on [gl]
-  spawnRef.current = spawn;
+  }, [ground]);
+  const deskRef = useRef(desk); // for R, whose key effect only depends on [gl]
+  deskRef.current = desk;
+  // Upstairs you start in front of the lift, looking into the room.
+  const spawn = layout.boss || !layout.lift ? desk : { x: layout.lift.x - 0.3, z: layout.lift.front + 1, yaw: Math.PI / 2 + 0.75 };
 
   // GTA round: in and out of a car.
   const setDriving = (on: boolean) => {
@@ -187,15 +211,22 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
   // the AI office is off). Read through a ref in the [gl] effect, which would otherwise keep a stale layout.
   const spotFor = (to: ReturnType<typeof useStore.getState>["walkTo"]) => {
     // Round 14 (R6, ?view=walk&at=street): the sidewalk 2 m outside the door, facing the street (+z is yaw π).
-    if (to && "street" in to) return { x: layout.door[0], z: layout.bounds.maxZ + 2.2, yaw: Math.PI, pitch: -0.05 };
+    const show = (floor: number) => useStore.getState().floor !== floor && useStore.setState({ floor });
+    if (to && "street" in to) {
+      show(0);
+      return { x: ground.door[0], z: ground.bounds.maxZ + 2.2, yaw: Math.PI, pitch: -0.05 };
+    }
     // GTA round (?view=walk&at=car): beside the first car (WalkControls then gets in).
     if (to && "car" in to) {
+      show(0);
       ensureCars(gridRef.current);
       const car = drive.cars[0];
       return car ? { x: car.x, z: car.z, yaw: car.yaw, pitch: 0, car: 0 } : null;
     }
-    const zone = to && layout.departments.get(to.departmentId)?.zone;
-    return zone ? walkSpot(zone) : null;
+    const home = to && floors.find((f) => f.departments.has(to.departmentId));
+    if (!home) return null;
+    show(home.floor);
+    return walkSpot(home.departments.get(to.departmentId)!.zone);
   };
   const spotForRef = useRef(spotFor);
   spotForRef.current = spotFor;
@@ -252,6 +283,7 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
       useStore.setState({ walkTarget: null, walkPlace: null, driving: false });
       live.walker = null; // cars stop waiting for someone who left
       drive.mapOpen = false;
+      resetLift();
       // --label-boost is rewritten by CameraRig on its first frame (its boost ref starts at 0).
     };
   }, [setEvents, gl]);
@@ -275,10 +307,20 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
         const t = s.walkTarget;
         if (t?.kind === "department") s.openModal({ type: "department", departmentId: t.id }); // the lock is released below
         else if (t?.kind === "car") enterRef.current(t.index);
+        else if (t?.kind === "lift") document.exitPointerLock?.(); // the mouse is free for the lift's panel
         else if (t?.kind === "desk") {
           document.exitPointerLock?.();
           s.setViewMode("office"); // CameraRig restores the orbit pose the boss left (lastOrbit)
         }
+        return;
+      }
+      // In the lift, a number picks the floor (the panel is Floors.tsx).
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+      if (digit) {
+        const s = useStore.getState();
+        if (blocked(e) || s.walkTarget?.kind !== "lift" || s.liftTo !== null) return;
+        const to = Number(digit[1]) - 1;
+        if (to < layoutRef.current.floors && to !== layoutRef.current.floor) useStore.setState({ liftTo: to });
         return;
       }
       // GTA round: C swaps the chase and bonnet cameras.
@@ -292,7 +334,9 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
       if (e.code === "KeyR") {
         if (blocked(e) || drive.active >= 0) return;
         const c = cam.current;
-        const home = spawnRef.current;
+        const home = deskRef.current;
+        resetLift();
+        useStore.setState({ floor: 0, liftTo: null });
         if (c) c.position.set(home.x, EYE, home.z);
         look.current = { yaw: home.yaw, pitch: 0 };
         return;
@@ -499,6 +543,11 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
     }
     if (drive.active >= 0 && drive.cars[drive.active]) return driveFrame(c, delta);
 
+    if (layout.lift) {
+      const s = useStore.getState();
+      stepLift(layout.lift, c.position.x, c.position.z, layout.floor, s.liftTo, delta, (floor) => useStore.setState({ floor }), () => useStore.getState().liftTo !== null && useStore.setState({ liftTo: null }));
+    }
+
     const l = look.current;
     const turn = Math.min(3, Math.max(0.8, TURN * prefsRef.current.look));
     if (k.has("ArrowLeft")) l.yaw += turn * delta;
@@ -538,6 +587,8 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
       for (const b2 of statics) all.push(b2);
       if (live.traffic) for (const b2 of carBoxesNear(live.traffic, x, z, 8, cars.current)) all.push(b2);
       for (const car of drive.cars) if (Math.abs(car.x - x) < 8 && Math.abs(car.z - z) < 8) all.push(carBox(car));
+      const shut = layout.lift && liftDoor(layout.lift);
+      if (shut) all.push(shut);
       for (let i = 0; i < steps; i++) [x, z] = moveWithCollisions(x, z, mx / steps, mz / steps, all);
       walked = Math.hypot(x - c.position.x, z - c.position.z);
       c.position.x = x;
@@ -558,13 +609,13 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
     const swing = Math.min(1, g.speed / WALK);
     const amp = motion.reduced ? 0 : (BOB.walk + (BOB.run - BOB.walk) * g.sprint) * swing;
     const bob = amp * (Math.abs(Math.sin(g.phase)) - 0.5);
-    c.position.y = floorY.current + EYE + bob;
+    c.position.y = floorY.current + EYE + bob + lift.shake;
     const fov = prefsRef.current.fov + (motion.reduced ? 0 : SPRINT_FOV * g.sprint);
     if (Math.abs(fov - c.fov) > 0.05) {
       c.fov = fov;
       c.updateProjectionMatrix();
     }
-    body.update(x, z, floorY.current, l.yaw, g.phase, motion.reduced ? 0 : swing, g.sprint);
+    body.update({ x, z, floorY: floorY.current, yaw: l.yaw, pitch: l.pitch, phase: g.phase, swing, sprint: g.sprint, delta, still: motion.reduced });
     drive.player.x = x;
     drive.player.z = z;
     drive.player.yaw = l.yaw;
@@ -578,9 +629,10 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
       } else live.walker = { x, z };
     } else if (w) live.walker = null;
     // What E would use here. A store write only when it changes, not every frame.
-    const [bx, bz] = layout.boss.center;
+    const [bx, bz] = layout.boss?.center ?? [0, 0];
     let next: WalkTarget = null;
-    if (Math.hypot(x - (bx - 0.6), z - (bz - 0.6)) < DESK_REACH) next = { kind: "desk" };
+    if (layout.lift && inCab(layout.lift, x, z)) next = { kind: "lift" };
+    else if (layout.boss && Math.hypot(x - (bx - 0.6), z - (bz - 0.6)) < DESK_REACH) next = { kind: "desk" };
     else
       for (const [id, { zone }] of layout.departments) {
         const [zx, zz] = zone.center;
@@ -601,7 +653,7 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
       });
     }
     const t = next as WalkTarget;
-    const key = t ? (t.kind === "desk" ? "desk" : t.kind === "car" ? `car${t.index}` : t.id) : "";
+    const key = t ? (t.kind === "desk" || t.kind === "lift" ? t.kind : t.kind === "car" ? `car${t.index}` : t.id) : "";
     if (key !== targetKey.current) {
       targetKey.current = key;
       useStore.setState({ walkTarget: t });
@@ -615,7 +667,7 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
     // The `inside` hysteresis already stops flicker at the door. City round: the grid names every street and
     // avenue (and corner); the office's left strip is still its service passage.
     const passage = x < b.minX && x > b.minX - 4.6 && z > b.minZ - 0.2 && z < b.maxZ + 0.2;
-    const place = inside ? null : passage ? "Service passage" : gridRef.current.placeAt(x, z);
+    const place = inside ? (layout.floors > 1 ? `Floor ${layout.floor + 1}` : null) : passage ? "Service passage" : gridRef.current.placeAt(x, z);
     if (place !== placeKey.current) {
       placeKey.current = place;
       useStore.setState({ walkPlace: place });
@@ -638,11 +690,16 @@ export default function WalkControls({ layout, name }: { layout: OfficeLayout; n
       <group ref={beam} visible={false}>
         <mesh position-y={30} renderOrder={2}>
           <cylinderGeometry args={[1.2, 1.2, 60, 16, 1, true]} />
-          <meshBasicMaterial color="#e24bd0" transparent opacity={0.28} depthWrite={false} side={DoubleSide} blending={AdditiveBlending} toneMapped={false} fog={false} />
+          <meshBasicMaterial color={BEAM_COLOR} alphaMap={beamFade()} transparent opacity={0.4} depthWrite={false} side={DoubleSide} blending={AdditiveBlending} fog={false} />
         </mesh>
-        <mesh position-y={0.04} rotation-x={-Math.PI / 2} renderOrder={2}>
-          <ringGeometry args={[2.2, 3, 32]} />
-          <meshBasicMaterial color="#ff5ae6" transparent opacity={0.8} depthWrite={false} toneMapped={false} />
+        {/* The ring: a glowing band in a dark metal kerb. */}
+        <mesh position-y={0.05} rotation-x={-Math.PI / 2} renderOrder={2}>
+          <torusGeometry args={[2.6, 0.09, 8, 48]} />
+          <meshStandardMaterial color="#33203a" emissive="#ff3fe0" emissiveIntensity={2.4} roughness={0.4} metalness={0.4} />
+        </mesh>
+        <mesh position-y={0.035} rotation-x={-Math.PI / 2} renderOrder={2}>
+          <ringGeometry args={[2.3, 2.9, 48]} />
+          <meshStandardMaterial color="#26282d" roughness={0.45} metalness={0.7} />
         </mesh>
       </group>
     </>

@@ -1,7 +1,7 @@
 {
   "name": "siverse",
   "version": "0.1.0",
-  "description": "A 3D office simulator where you are the boss and Claude-powered workers do real work.",
+  "description": "A 3D office simulator where you are the boss and Claude or Codex workers do real work.",
   "license": "MIT",
   "private": true,
   "type": "module",

@@ -1,17 +1,20 @@
 # 🏢 Siverse
 
-**A 3D office simulator where you are the boss and Claude does the work.**
+**A 3D office simulator where you are the boss and Claude or Codex does the work.**
 
 <!-- Hero GIF: record ~10 s of the office in demo mode (npm run demo), with no real company data on screen, and save it as docs/hero.gif. -->
 ![Siverse: Claude workers at their desks in a 3D office](docs/hero.gif)
 
+Connect it to **Claude Code** or to **Codex**, whichever you use, and switch at any time in **Settings** or in the chat panel. The office is dressed to match: a warm brick building with oak floors for Claude, a graphite one with polished concrete and teal light for Codex.
+
 Siverse has two modes, and they share one office:
 
-- **⚡ Watch Claude Code** (the default) works with a Claude Pro or Max plan, no API key needed. Keep using Claude Code as usual; Siverse shows it as an office. Each project gets a zone, Claude sits at a desk with a speech bubble of what it's doing ("📖 Reading checkout.test.ts", "⌨️ Run the test suite"), and every subagent it launches walks in as another worker and leaves when it's done.
-- **🏢 Run your own AI office** is optional and off until you turn it on in Settings. It needs a Claude API key. You chat with your office manager, who opens departments and hands out tasks. For every task that runs, a worker walks in, does the work for real, and saves the results as files on the company drive. The manager and each department keep notes between sessions, so the office gets to know you.
+- **⚡ Watch Claude Code or Codex** (the default) works with your Claude or ChatGPT plan, no API key needed. Keep using them as usual; Siverse shows it as an office. Each project gets a zone, the assistant sits at a desk with a speech bubble of what it's doing ("📖 Reading checkout.test.ts", "⌨️ Run the test suite"), and every subagent it launches walks in as another worker and leaves when it's done.
+- **🏢 Run your own AI office** is optional and off until you turn it on in Settings. It runs on Claude Code, on Codex, or on a Claude API key. You chat with your office manager, who opens departments and hands out tasks. For every task that runs, a worker walks in, does the work for real, and saves the results as files on the company drive. The manager and each department keep notes between sessions, so the office gets to know you.
 
 ```
- Claude Code ──hooks──► Siverse ──► project zones, Claude at a desk, subagents as workers
+ Claude Code ──hooks──────► Siverse ──► project zones, the assistant at a desk, subagents as workers
+ Codex ───────chat logs──► Siverse ──┘
 
  You (the boss) ──chat──► Manager ──creates──► Departments (Marketing, Research, Engineering…)
                              │
@@ -23,6 +26,7 @@ Siverse has two modes, and they share one office:
 - **Node.js 20.12+**
 - **`curl` on your `PATH`**, for the Claude Code hooks (Windows 10+, macOS and most Linux distributions include it)
 - **For the AI office on your Claude plan:** the [Claude Code](https://code.claude.com) CLI, signed in once with `/login`. Not needed to watch Claude Code or to use the API engine.
+- **For Codex:** the Codex app or CLI, signed in once with your ChatGPT account.
 
 ## Quick start
 
@@ -40,13 +44,16 @@ Siverse runs AI agents on your own computer. Read this before you switch on the 
 - **Local only. Never set `HOST` to anything but a local address.** The server listens on `127.0.0.1` and rejects requests whose `Host` or `Origin` isn't localhost, so other websites can't drive your office or spend your credits. It has no login: anyone who can reach the port can run your office, approve commands and change settings.
 - **Any local process can post to the hook endpoint.** `/api/claude-code/hook` takes events from Claude Code without authentication, so any program on your computer can make things appear in the office. It only changes what the office shows, not what it does.
 - **Workers on the Claude Code engine can currently read files anywhere on your computer**, not only the company drive. Their writes are limited to their department's folder and notes, and `.env`, `data/settings.json` and `data/tools/` are denied, but anything else your user account can read (for example `~/.ssh` or other projects) is readable. On the API engine, workers can only read inside `workspace/`.
-- **Web access plus file reading is a leak risk.** A worker that reads a hostile web page can be talked into reading a file and sending its contents out in a web request. Turn on web access only for departments that need it, especially on the Claude Code engine.
+- **Workers on Codex can read files anywhere on your computer too**, and they have a shell. It runs in Codex's own sandbox: commands can change files only in the department's folder and notes, have no network, and can't open Siverse's `.env`, `data/settings.json` or Codex's sign-in file. On Windows, Codex sets that sandbox up the first time a worker runs a command, which can take a minute or two.
+- **Web access plus file reading is a leak risk.** A worker that reads a hostile web page can be talked into reading a file and sending its contents out in a web request. Turn on web access only for departments that need it, especially on the Claude Code and Codex engines.
 - **Approved commands set to ask first "Never" run unattended.** Workers can run them with any arguments, as often as they like, without asking you. "Only when it has arguments" is only safe if running the script with no arguments is a real dry run. See [Approved commands](#approved-commands).
 - **Your key stays on your machine.** A key pasted into Settings is saved to `data/settings.json` with `0600` permissions and is never sent back to the browser.
 - **Writes are sandboxed.** Workers can only write in their own department folder under `workspace/` and their notes. On the API engine, paths that try to escape are rejected. On the Claude Code engine each run gets write rules for exactly those folders (never a blanket Edit/Write).
 - **Code access is opt-in.** A department whose job is improving Siverse itself can be allowed, in its window, to change Siverse's own code. Its workers still can't change `data/`, `.env`, `.git`, `node_modules`, the package files or the code that enforces approvals and these rules. This prevents accidents rather than a determined worker, since any server file runs inside Siverse. Their server edits restart the office (`npm run dev` reloads), which ends any task running at the time.
-- **No shell.** Workers can only run the commands you approve, which Siverse runs for them without a shell and, if you choose, only after your OK.
-- **Claude Code mode is read-only.** Siverse only receives what Claude Code's hooks send. It keeps short descriptions (for example "Editing app.ts", not file contents) and a feed of recent prompts and replies, in memory only.
+- **No shell outside a sandbox.** On Claude Code and the API, workers have no shell at all; on Codex, only the sandboxed one above. Beyond that, workers can only run the commands you approve, which Siverse runs for them without a shell and, if you choose, only after your OK.
+- **Claude Code mode is read-only.** Siverse only receives what Claude Code's hooks send. It keeps short descriptions (for example "Editing app.ts", not file contents) and a feed of recent prompts and replies, in memory only. While connected, it also reads the logs Claude Code keeps in `~/.claude/projects` for your chats of the last two weeks, and takes each chat's folder, title, latest request and time. That stays in memory too, never leaves your computer and uses no tokens. Only the departments you move things to are saved.
+
+- **Codex mode is read-only.** Nothing is added to Codex. While connected, Siverse reads the chat logs Codex keeps in `~/.codex/sessions` as they grow, and shows the same short descriptions, prompts and replies, in memory only. Nothing leaves your computer and it uses no tokens.
 
 ### What's in `data/`
 
@@ -57,6 +64,9 @@ Everything Siverse knows about your office lives in `data/` (and the work itself
 | `settings.json` | Settings, including an API key pasted into Settings |
 | `state.json` | Departments, employees, tasks, schedules and approved commands |
 | `manager-history.json` | The manager's conversation (API engine) |
+| `claude-code-departments.json` | Which Claude Code projects and chats you moved to another department |
+| `codex-departments.json` | The same for Codex |
+| `manager-claude-code.json`, `manager-codex.json` | Which conversation the manager continues |
 | `memory/` | Notes of the manager, each department and each permanent employee |
 | `tools/` | The approved copies of command scripts |
 | `runs/` | Per-task files for Claude Code engine runs |
@@ -69,6 +79,8 @@ Everything Siverse knows about your office lives in `data/` (and the work itself
 
 How it works: connecting adds [hooks](https://code.claude.com/docs/en/hooks) to `~/.claude/settings.json`. On each event (session start, prompt, tool call, subagent start/stop, reply), Claude Code runs a background `curl` that posts the event to Siverse on `127.0.0.1`. **Siverse never calls Claude, never sees your login, and never sends input to Claude Code.** Claude Code runs exactly as before, on your own plan. The hooks run in the background and always succeed, so Claude Code isn't slowed down and doesn't complain when Siverse isn't running.
 
+**Your recent chats move in when you connect.** The office opens with a department for each project you worked on in the last two weeks, so you don't start from an empty floor. Click a department to see its chats, and use **Move to…** to put a single chat or a whole project in another department, or in a new one: for example, put `shop-web` and `shop-api` together in **Shop**. Your choices are kept, and live sessions follow them. This only changes how the office looks, not the chats or folders. More than six departments? The building gets another floor, and so on: pick a floor in the strip on the left or click its storey from outside, and take the lift when you walk. Office departments, whose workers do tasks for you, stay separate.
+
 - `npm run cc:connect -- --project ../my-app` connects one project only (its `.claude/settings.local.json`).
 - `npm run cc:disconnect` removes the hooks again. Siverse only ever touches its own entries and keeps a `.siverse-backup` of the file.
 
@@ -79,6 +91,22 @@ This mode calls the Claude API, which is billed separately from Claude Pro/Max p
 Then try telling the manager something like:
 
 > Set up Marketing, Research and Engineering departments for a coffee subscription startup, then have Marketing write a launch announcement.
+
+### Watch Codex (ChatGPT plan)
+
+1. Click **Claude Code** in the top bar, then choose **Codex** in the panel. The office changes its look and your Codex chats of the last two weeks move in, grouped into departments by project.
+2. Give Codex a task, in its app or a terminal. It shows up within a few seconds, and so do the agents it starts.
+
+Codex's logs don't say when it is waiting for your permission, so the office can't show that. If your Codex folder is somewhere else, set `CODEX_HOME`.
+
+### Run the AI office on Codex
+
+With Codex chosen, switch on **AI office** in **Settings**. The manager and every worker run as `codex exec` on this computer, on your ChatGPT plan, so they count towards its limits.
+
+- Siverse finds Codex on your `PATH` or in the Codex app and uses the newest copy. Set `CODEX_BIN` to choose another.
+- Models come from Codex; "Codex's own default" follows whatever Codex picks. A department set to a Claude model uses the default while the office is on Codex.
+- Departments, notes, schedules and approved commands are shared, so switching keeps what the office has learned. The manager has a separate conversation for each assistant.
+- The top bar shows your plan's limits as Codex last logged them, so they update whenever you use Codex. Checking costs nothing.
 
 ### Run the AI office on your Claude plan (no API key)
 
@@ -137,10 +165,13 @@ Demo mode switches the AI office on, and its workers act out tasks and save plac
 | **Workers** | One Claude agent loop per running task (`server/worker.ts`). It can read the company drive, write deliverables into its department's folder, keep department notes and, if allowed, search and read the web. Its last message becomes the task summary. |
 | **Employees** | Permanent members of a department (`server/employees.ts`): a name, an area of focus, a desk of their own and their own notes. Tasks and schedules can name one. |
 | **Scheduler** | Starts queued tasks, oldest first, while the department has a free desk and the office is under `MAX_CONCURRENT_WORKERS` (`server/office.ts`). A task for an employee waits for them; any other task goes to a temp at a desk nobody owns, or else to a free employee. |
-| **3D office** | React Three Fiber (`src/scene`). Every person and piece of furniture is built from primitive shapes, so there are no asset files. Temps walk in from the door, type at their desks, show their latest progress note in a speech bubble, and walk out when they finish. Permanent employees (★) stay, wandering or relaxing until their next task. |
+| **3D office** | React Three Fiber (`src/scene`). Every model and texture (people, furniture, cars, the city) is generated in code with physically based materials, so there are no asset files. Zoom out and the camera is free to roam the city: a beam of light marks your office, and **🏢 Back to the office** returns to it. Temps walk in from the door, type at their desks, show their latest progress note in a speech bubble, and walk out when they finish. Permanent employees (★) stay, wandering or relaxing until their next task. |
 | **Claude Code bridge** | `server/claudeCode.ts` turns hook events into the office. A project folder becomes a zone, a session becomes a worker named Claude, and an event carrying an `agent_id` belongs to that subagent's own worker. Sessions with no events for 45 minutes go home. All of this lives in memory and is never saved to disk. |
 
-The server is the source of truth. It pushes a full snapshot over a WebSocket whenever something changes, and the browser just renders it.
+| **Codex bridge** | `server/codex.ts` follows the logs Codex writes and turns them into the same people and departments (`server/live.ts` is shared by both bridges). |
+| **Looks** | `src/look.ts` holds the two looks. Models are written once, in Claude's materials, and turned into Codex's as they are built. |
+
+The server is the source of truth. A browser gets the whole office over a WebSocket when it connects, then only what changes, and just renders it.
 
 ### Memory
 
@@ -166,6 +197,8 @@ Requests use adaptive thinking with progress updates (`display: "updates"`), whi
 | `MAX_CONCURRENT_WORKERS` | `4` | Workers allowed at desks across the whole office |
 | `SIVERSE_DEMO` | unset | `1` runs workers without the API (`npm run demo`) |
 | `CLAUDE_CODE_BIN` | found automatically | The Claude Code CLI to run for the "Claude Code on this computer" engine |
+| `CODEX_BIN` | found automatically | The Codex CLI to run |
+| `CODEX_HOME` | `~/.codex` | Where Codex keeps its chats |
 
 ## Scripts
 
@@ -185,11 +218,14 @@ server/
   index.ts            HTTP API, WebSocket, static files
   manager.ts          the manager agent and its tools (API engine)
   ccManager.ts        the manager on the Claude Code engine
+  codexManager.ts     the manager on Codex
   worker.ts           the worker agent and its tools (API engine)
   ccWorker.ts         a worker on the Claude Code engine (one `claude -p` run per task)
+  codexWorker.ts      a worker on Codex (one `codex exec` run per task)
   taskBrief.ts        what a worker is told about its task, including follow-ups
   claudeCli.ts        finds and runs the Claude Code CLI, permission rules for its runs
-  planUsage.ts        your Claude plan and usage limits for the top bar
+  codexCli.ts         finds and runs the Codex CLI, sandbox rules for its runs
+  planUsage.ts        your plan and usage limits for the top bar
   office.ts           departments, tasks, scheduler
   schedules.ts        recurring and chained tasks
   employees.ts        permanent employees: hire, brief, fire
@@ -199,18 +235,25 @@ server/
   claude.ts           per-model request settings, helpers
   settings.ts         settings, API key, engine choice
   config.ts           paths, environment variables, limits
+  updates.ts          what changed since the last update, for the browser
   store.ts            state, persistence, change notifications
   security.ts         localhost-only guard
   names.ts            worker first names
   demo.ts             demo mode: workers act out tasks without the API
   claudeCode.ts       Claude Code events → office
+  codex.ts            Codex chat logs → office
+  codexLogs.ts        reads the format of those logs
+  live.ts             what both bridges share: people, activity, feed
+  chatDepartments.ts  recent chats grouped into departments
   claudeCodeHooks.ts  add/remove hooks in Claude Code settings
 scripts/
   claude-code.ts           cc:connect / cc:disconnect
-  siverse-mcp.mjs          the office's tools as an MCP server for the Claude Code manager
-  siverse-worker-mcp.mjs   run_command as an MCP server for Claude Code workers
+  siverse-mcp.mjs          the office's tools as an MCP server for the Claude Code and Codex manager
+  siverse-worker-mcp.mjs   run_command as an MCP server for Claude Code and Codex workers
 src/
-  scene/        3D office: layout, people, furniture, workers
+  scene/        3D office: layout, people, furniture, workers, materials
+  world/        the city outside: buildings, streets, traffic, walking and driving
+  look.ts       the Claude and Codex looks
   ui/           chat, task board, task details, modals
 shared/types.ts types used by both sides
 ```

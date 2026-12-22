@@ -1,10 +1,10 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
-import type { ChatMessage, ManagerSpend, ManagerUsageView, Snapshot } from "../../shared/types";
+import { ASSISTANT_NAME, type ChatMessage, type ManagerSpend, type ManagerUsageView, type Snapshot } from "../../shared/types";
 import { api, useStore } from "../store";
-import { claudeCodeIsLive } from "../claudeCode";
+import { assistantIsLive } from "../live";
 import { useDraft } from "../drafts";
-import { ClaudeCodeFeed } from "./ClaudeCodeFeed";
+import { AssistantAvatar, AssistantSwitch, LiveFeed } from "./LiveFeed";
 
 const SUGGESTIONS = [
   "Set up Marketing, Research and Engineering departments for a coffee subscription startup",
@@ -57,12 +57,13 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
   const setChatOpen = useStore((s) => s.setChatOpen);
   const aiOffice = snapshot.settings.aiOffice;
   const selectedTab = useStore((s) => s.chatTab);
-  const tab = aiOffice ? selectedTab : "claude-code";
+  const tab = aiOffice ? selectedTab : "live";
+  const assistant = ASSISTANT_NAME[snapshot.settings.assistant];
   const setTab = useStore((s) => s.setChatTab);
   const list = useRef<HTMLDivElement>(null);
   const { busy, activity } = snapshot.manager;
   const ready = snapshot.settings.ready;
-  const onClaudeCode = snapshot.settings.engine === "claude-code";
+  const onPlan = snapshot.settings.engine !== "api";
   const last = snapshot.chat.at(-1);
   const [hideEvents, setHideEvents] = useState(loadHideEvents);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -218,7 +219,7 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
 
       {!ready && (
         <button className="chat__keyline" onClick={() => openModal({ type: "settings" })}>
-          {onClaudeCode ? "⚡ Claude Code wasn't found on this computer. Check Settings →" : "🔑 Add your Claude API key to start →"}
+          {onPlan ? `⚡ ${assistant} wasn't found on this computer. Check Settings →` : "🔑 Add your Claude API key to start →"}
         </button>
       )}
       <form className="chat__composer" onSubmit={onSubmit}>
@@ -247,17 +248,17 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
             <button role="tab" aria-selected={tab === "manager"} className="tab" onClick={() => setTab("manager")}>
               Manager
             </button>
-            <button role="tab" aria-selected={tab === "claude-code"} className="tab" onClick={() => setTab("claude-code")}>
-              <span className={`live-dot${claudeCodeIsLive(snapshot) ? " live-dot--on" : ""}`} />
-              Claude Code
+            <button role="tab" aria-selected={tab === "live"} className="tab" onClick={() => setTab("live")}>
+              <span className={`live-dot${assistantIsLive(snapshot) ? " live-dot--on" : ""}`} />
+              {assistant}
             </button>
           </div>
         ) : (
           <div className="chat__who">
-            <span className="avatar avatar--claude">C</span>
+            <AssistantAvatar assistant={snapshot.settings.assistant} />
             <div>
-              <strong>Claude Code</strong>
-              <small>{claudeCodeIsLive(snapshot) ? "live" : "waiting for a session"}</small>
+              <strong>{assistant}</strong>
+              <small>{assistantIsLive(snapshot) ? "live" : "waiting for a session"}</small>
             </div>
           </div>
         )}
@@ -285,10 +286,11 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
         </div>
       </header>
 
-      {tab === "claude-code" ? (
+      {tab === "live" ? (
         <>
-          <ClaudeCodeFeed snapshot={snapshot} />
-          <p className="chat__hint">Type your prompts in Claude Code. Siverse shows what happens in the office.</p>
+          <AssistantSwitch snapshot={snapshot} />
+          <LiveFeed snapshot={snapshot} />
+          <p className="chat__hint">Type your prompts in {assistant}. Siverse shows what happens in the office.</p>
         </>
       ) : (
         managerView

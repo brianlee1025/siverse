@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
-import { BufferGeometry, CanvasTexture, Color, Float32BufferAttribute, Object3D, SRGBColorSpace, Vector3, type InstancedMesh } from "three";
+import { BufferGeometry, CanvasTexture, Color, Float32BufferAttribute, InstancedMesh, Matrix4, Object3D, SRGBColorSpace, Vector3 } from "three";
 import { STREET_Y, type OfficeLayout } from "../layout";
 import type { Phase } from "../scene/OfficeScene";
+import { surfaceMaterial } from "../scene/pbr";
 import { useStore } from "../store";
 import { frontageSlots, streetNames, type CityBlock, type Slot } from "./cityBlock";
+import { propGeometry, propMaterial, propUniforms } from "./props";
 import { citySeedFor } from "./rng";
 import { signalAt, type Lamp } from "./signals";
 
@@ -13,29 +15,15 @@ import { signalAt, type Lamp } from "./signals";
 // seen from outside), so office view never loads it. No lights, no shadows (lamps on the avenue sit at the shadow
 // box's edge, and swimming pole shadows look wrong). Colliders: colliders.ts, same slots.
 // Roadmap 3c-i-b (round 13): the signal's lenses on a 90 s clock (signals.ts), street-name blades on the pole,
-// and warm pools of light under the lamps after dark. Calls: 4 by day, 5 in the evening and at night.
+// and warm pools of light under the lamps after dark. The models are props.ts's, the same as the rest of the city's.
 
-/** A part in the slot's own frame: local +z points at the street (rotY turns it), y is the centre. */
-type Part = { at: [x: number, y: number, z: number]; size: [w: number, h: number, d: number]; color: string };
-
-const POLE = "#3d4147";
-const PARTS: Record<Slot["kind"], Part[]> = {
-  lamp: [
-    { at: [0, 2.28, 0], size: [0.14, 4.5, 0.14], color: POLE },
-    { at: [0, 4.45, 0.45], size: [0.08, 0.08, 0.9], color: POLE }, // the arm, out over the curb
-  ],
-  signal: [
-    { at: [0, 1.63, 0], size: [0.16, 3.2, 0.16], color: "#2b2f33" },
-    { at: [0, 2.9, 0], size: [0.3, 0.9, 0.3], color: "#2b2f33" }, // the housing (lenses: the third mesh)
-    { at: [0, 3.65, 0], size: [0.08, 0.6, 0.08], color: "#2b2f33" }, // round 13: the extension the name blades hang on
-  ],
-  hydrant: [{ at: [0, 0.33, 0], size: [0.3, 0.6, 0.3], color: "#c92a2a" }],
-  bin: [{ at: [0, 0.48, 0], size: [0.5, 0.9, 0.5], color: "#2f4f3a" }],
-};
-/** The lamp head, at the arm's end. */
-const HEAD: Part = { at: [0, 4.4, 0.85], size: [0.5, 0.15, 0.3], color: "" };
-/** All heads share one colour per phase, after Exterior's entrance LAMP: warm only after dark. */
-export const HEAD_COLOR: Record<Phase, string> = { morning: "#d9d4c8", day: "#d9d4c8", evening: "#ffd9a0", night: "#ffe2b0" };
+/** The lamp's lens in the slot's own frame (local +z points at the street, rotY turns it), as in props.ts. */
+const HEAD_AT = [0, 4.38, 0.85] as const;
+/** Lamp heads by phase. After dark they are light sources, brighter than white, so they bloom. */
+export const headColor = (c: Color, phase: Phase): Color =>
+  phase === "night" ? c.set("#ffd9a0").multiplyScalar(5) : phase === "evening" ? c.set("#ffd091").multiplyScalar(3.2) : c.set("#d9d4c8");
+/** How brightly headlights, tail lights, shop signs… glow (props.ts). */
+export const PROP_GLOW: Record<Phase, number> = { morning: 0.12, day: 0.06, evening: 0.85, night: 1 };
 
 // Signal lenses: four faces, so the boss sees a lit lamp from the outside camera (+x/+z) and from the door (−x/−z).
 // The avenue runs along z, so the faces with a ±z normal face avenue traffic; ±x faces belong to the street.
@@ -50,8 +38,10 @@ const LAMPS: { lamp: Lamp; y: number }[] = [
   { lamp: "yellow", y: 2.9 },
   { lamp: "green", y: 2.65 },
 ];
-export const LIT: Record<Lamp, string> = { red: "#ff3b30", yellow: "#ffb000", green: "#2fd27a" };
-export const UNLIT = "#2a2d30";
+const LIT: Record<Lamp, string> = { red: "#ff2418", yellow: "#ffa200", green: "#14d878" };
+const UNLIT: Record<Lamp, string> = { red: "#3a1512", yellow: "#3a2c10", green: "#0f3323" };
+/** A signal lens: its own dark glass, or lit (and blooming) when it is the one that is `on`. */
+export const lensColor = (c: Color, lamp: Lamp, on: Lamp): Color => (lamp === on ? c.set(LIT[lamp]).multiplyScalar(3) : c.set(UNLIT[lamp]));
 const LENS_COUNT = FACES.length * LAMPS.length;
 
 /** The name blades dim with the street after dark (Exterior's SIDEWALK_TINT). */
@@ -139,12 +129,8 @@ function bladeGeometry() {
 
 export default function StreetFurniture({ layout, phase, name }: { layout: OfficeLayout; phase: Phase; name: string }) {
   const { slots } = useMemo(() => frontageSlots(layout), [layout]);
-  const solids = useRef<InstancedMesh>(null);
-  const heads = useRef<InstancedMesh>(null);
   const lenses = useRef<InstancedMesh>(null);
-  const solidCount = slots.reduce((n, s) => n + PARTS[s.kind].length, 0);
   const lamps = useMemo(() => slots.filter((s) => s.kind === "lamp"), [slots]);
-  const headCount = lamps.length;
   const signal = useMemo(() => slots.find((s) => s.kind === "signal"), [slots]);
   const citySeed = useStore((s) => s.citySeed);
   const names = useMemo(() => streetNames(citySeedFor(name, citySeed)), [name, citySeed]);
@@ -153,53 +139,57 @@ export default function StreetFurniture({ layout, phase, name }: { layout: Offic
   const blades = useMemo(bladeGeometry, []);
   useEffect(() => () => blades.dispose(), [blades]);
 
-  // Matrices and colours before the first frame. The meshes are keyed on their counts, so a hire that
-  // changes the slots re-creates them.
-  useLayoutEffect(() => {
-    const m = solids.current;
-    const h = heads.current;
-    if (!m) return;
-    const fresh = !m.instanceColor;
-    const dummy = new Object3D();
+  // One instanced mesh per kind of model, plus the lamps' lenses and the contact shadows.
+  const uniforms = useMemo(() => propUniforms(), []);
+  const mat = useMemo(() => propMaterial(uniforms), [uniforms]);
+  useEffect(() => () => mat.dispose(), [mat]);
+  useEffect(() => {
+    uniforms.uGlow.value = PROP_GLOW[phase];
+    mat.color.setScalar(phase === "night" ? 0.62 : phase === "evening" ? 0.84 : 1); // as City's
+  }, [uniforms, mat, phase]);
+  const meshes = useMemo(() => {
+    const m = new Matrix4();
+    const up = new Vector3(0, 1, 0);
+    const scale = new Vector3();
+    const out: InstancedMesh[] = [];
+    for (const kind of ["lamp", "signal", "hydrant", "bin"] as const) {
+      const list = slots.filter((s) => s.kind === kind);
+      if (!list.length) continue;
+      const mesh = new InstancedMesh(propGeometry(kind), mat, list.length);
+      list.forEach((s, i) => {
+        mesh.setMatrixAt(i, m.makeRotationAxis(up, s.rotY).setPosition(s.x, 0.012, s.z));
+        mesh.setColorAt(i, new Color("#ffffff"));
+      });
+      out.push(mesh);
+    }
+    const shadows = new InstancedMesh(propGeometry("shadow"), surfaceMaterial("contact"), Math.max(1, slots.length));
+    shadows.count = slots.length;
+    slots.forEach((s, i) => {
+      const w = s.kind === "bin" ? 0.85 : 0.6;
+      shadows.setMatrixAt(i, m.makeRotationAxis(up, s.rotY).scale(scale.set(w, 1, w)).setPosition(s.x, 0.02, s.z));
+    });
+    out.push(shadows);
+    out.forEach((o) => o.computeBoundingSphere());
+    return out;
+  }, [slots, mat]);
+  useEffect(() => () => meshes.forEach((m) => m.dispose()), [meshes]); // shared geometries and materials stay
+  const heads = useMemo(() => {
     const local = new Vector3();
-    const color = new Color();
-    const place = (s: Slot, p: Part) => {
-      local.set(...p.at).applyAxisAngle(dummy.up, s.rotY);
-      dummy.position.set(s.x + local.x, local.y, s.z + local.z);
-      dummy.rotation.set(0, s.rotY, 0);
-      dummy.scale.set(...p.size);
-      dummy.updateMatrix();
-      return dummy.matrix;
-    };
-    let i = 0;
-    let j = 0;
-    for (const s of slots) {
-      for (const p of PARTS[s.kind]) {
-        m.setMatrixAt(i, place(s, p));
-        m.setColorAt(i, color.set(p.color));
-        i++;
-      }
-      if (s.kind === "lamp" && h) h.setMatrixAt(j++, place(s, HEAD));
-    }
-    m.instanceMatrix.needsUpdate = true;
-    m.instanceColor!.needsUpdate = true;
-    // three only adds instance colours to the shader if they exist when the material compiles.
-    if (fresh) (m.material as { needsUpdate: boolean }).needsUpdate = true;
-    m.computeBoundingSphere();
-    if (h) {
-      h.instanceMatrix.needsUpdate = true;
-      h.computeBoundingSphere();
-    }
-  }, [slots, solidCount, headCount]);
+    return lamps.map((s) => {
+      local.set(...HEAD_AT).applyAxisAngle(new Vector3(0, 1, 0), s.rotY);
+      return [s.x + local.x, local.y, s.z + local.z] as const;
+    });
+  }, [lamps]);
+  const headTint = useMemo(() => headColor(new Color(), phase), [phase]);
 
-  // The lenses: 12 thin boxes on the housing's four faces. Colours for the current light right away, then
+  // The lenses: 12 domed lamps on the housing's four faces. Colours for the current light right away, then
   // rewritten only when the light changes (6 times per 90 s, never per frame).
   const lastKey = useRef("");
   const paintLenses = (m: InstancedMesh) => {
     const now = signalAt(Date.now());
     const color = new Color();
     let i = 0;
-    for (const f of FACES) for (const l of LAMPS) m.setColorAt(i++, color.set(now[f.road] === l.lamp ? LIT[l.lamp] : UNLIT));
+    for (const f of FACES) for (const l of LAMPS) m.setColorAt(i++, lensColor(color, l.lamp, now[f.road]));
     m.instanceColor!.needsUpdate = true;
     lastKey.current = now.avenue + now.street;
   };
@@ -215,7 +205,7 @@ export default function StreetFurniture({ layout, phase, name }: { layout: Offic
         local.set(f.n[0] * 0.16, l.y, f.n[1] * 0.16).applyAxisAngle(dummy.up, signal.rotY); // housing half-width 0.15
         dummy.position.set(signal.x + local.x, local.y, signal.z + local.z);
         dummy.rotation.set(0, signal.rotY + Math.atan2(f.n[0], f.n[1]), 0); // the thin side faces out
-        dummy.scale.set(0.16, 0.16, 0.02);
+        dummy.scale.set(0.17, 0.17, 0.04);
         dummy.updateMatrix();
         m.setMatrixAt(i++, dummy.matrix);
       }
@@ -233,34 +223,30 @@ export default function StreetFurniture({ layout, phase, name }: { layout: Offic
     paintLenses(m);
   });
 
-  if (!solidCount) return null;
+  if (!slots.length) return null;
   const night = phase === "evening" || phase === "night";
   return (
     <group>
-      {/* calls: +1 (outside/walk only) */}
-      <instancedMesh key={`s${solidCount}`} ref={solids} args={[undefined, undefined, solidCount]} castShadow={false} receiveShadow={false}>
-        <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color="#ffffff" roughness={0.7} />
-      </instancedMesh>
-      {headCount > 0 && (
-        // calls: +1 (outside/walk only)
-        <instancedMesh key={`h${headCount}`} ref={heads} args={[undefined, undefined, headCount]} castShadow={false} receiveShadow={false}>
-          <boxGeometry args={[1, 1, 1]} />
-          {/* Unlit and not tone-mapped, like Facade's glass: the colour above is what the boss sees. */}
-          {/* One colour for all heads, so no instance colours: R3F updates `color` on a phase change. */}
-          <meshBasicMaterial color={HEAD_COLOR[phase]} toneMapped={false} />
-        </instancedMesh>
-      )}
+      {meshes.map((m) => (
+        <primitive key={m.uuid} object={m} />
+      ))}
+      {heads.map((at, i) => (
+        // Unlit: the colour is what the boss sees.
+        <mesh key={i} position={at} scale={[0.42, 0.05, 0.42]}>
+          <sphereGeometry args={[0.5, 14, 8]} />
+          <meshBasicMaterial color={headTint} />
+        </mesh>
+      ))}
       {signal && (
         <>
           {/* calls: +1 (outside/walk only). White base: the instance colours carry the light. */}
           <instancedMesh key="l12" ref={lenses} args={[undefined, undefined, LENS_COUNT]} castShadow={false} receiveShadow={false}>
-            <boxGeometry args={[1, 1, 1]} />
-            <meshBasicMaterial toneMapped={false} />
+            <sphereGeometry args={[0.5, 12, 8]} />
+            <meshBasicMaterial />
           </instancedMesh>
           {/* calls: +1 (outside/walk only). The name blades, white on green (MUTCD). No collider: they start at 3.52 m. */}
           <mesh geometry={blades} position={[signal.x, 0, signal.z]} rotation-y={signal.rotY} castShadow={false} receiveShadow={false}>
-            <meshBasicMaterial map={plates} color={PLATE_TINT[phase]} toneMapped={false} />
+            <meshStandardMaterial map={plates} color={PLATE_TINT[phase]} roughness={0.35} metalness={0.2} emissive="#ffffff" emissiveMap={plates} emissiveIntensity={0.25} />
           </mesh>
         </>
       )}
@@ -287,11 +273,11 @@ function poolMap(): CanvasTexture {
   return poolTexture;
 }
 
-/** Facing up: right = +x, up (in the plane) = −z. A circle of radius R round the lamp head (local z HEAD.at[2]). */
+/** Facing up: right = +x, up (in the plane) = −z. A circle of radius R round the lamp head (local z HEAD_AT[2]). */
 const R = 2;
 const CURB = 0.6; // the slot sits 0.6 m inside the curb
 function poolGeometry() {
-  const hz = HEAD.at[2];
+  const hz = HEAD_AT[2];
   const vOf = (z: number) => (z - hz + R) / (2 * R);
   const flat = (y: number, z0: number, z1: number) => ({
     c: new Vector3(0, y, (z0 + z1) / 2),
@@ -332,7 +318,7 @@ export function LightPools({ lamps, phase }: { lamps: Slot[]; phase: Phase }) {
     // calls: +1 (evening/night, outside/walk only)
     <instancedMesh key={`p${lamps.length}`} ref={mesh} args={[geo, undefined, lamps.length]} renderOrder={1} castShadow={false} receiveShadow={false}>
       {/* City round: a polygon offset beyond the city asphalt's (−1), so the street half stays on top of it. */}
-      <meshBasicMaterial map={poolMap()} color="#ffd9a0" transparent opacity={phase === "night" ? 0.55 : 0.35} depthWrite={false} toneMapped={false} polygonOffset polygonOffsetFactor={-6} polygonOffsetUnits={-6} />
+      <meshBasicMaterial map={poolMap()} color="#ffd9a0" transparent opacity={phase === "night" ? 0.55 : 0.35} depthWrite={false} polygonOffset polygonOffsetFactor={-6} polygonOffsetUnits={-6} />
     </instancedMesh>
   );
 }

@@ -19,10 +19,11 @@ import { SIDEWALK, STREET_Y, type OfficeLayout } from "../layout";
 import { AVENUE_W, BLOCK_D, BLOCK_LEN, buildCityBlock, corner, LOT_D, LOT_W, ordinal, STREET_W, streetNames, type Lot, type Rect, type Slot } from "./cityBlock";
 import type { Box } from "./colliders";
 import type { Lamp } from "./signals";
+import type { Prop } from "./props";
 import { between, rngFor } from "./rng";
 
 /** Facade styles, read by City's shader (aCity.x). 2–6 get windows; 2 and up are cut away in the outside view. */
-export const STYLE = { plain: 0, pave: 1, brick: 2, stone: 3, glass: 4, ribbon: 5, deco: 6, roof: 7 } as const;
+export const STYLE = { plain: 0, pave: 1, brick: 2, stone: 3, glass: 4, ribbon: 5, deco: 6, roof: 7, grass: 8 } as const;
 export type Style = keyof typeof STYLE;
 
 /** An axis-aligned box standing on y (its bottom). */
@@ -39,7 +40,7 @@ export interface Solid {
   bay?: number;
   seed?: number; // 0–1, varies which windows are lit
 }
-export type GlowKind = "head" | "lens" | "globe" | "cab" | "beacon" | "crown";
+export type GlowKind = "head" | "lens" | "globe" | "beacon" | "crown";
 export interface Glow {
   x: number;
   y: number; // centre
@@ -49,22 +50,6 @@ export interface Glow {
   d: number;
   kind: GlowKind;
   lens?: { at: number; road: "street" | "avenue"; lamp: Lamp }; // `at`: index into intersections
-}
-export interface Cyl {
-  x: number;
-  y: number; // bottom
-  z: number;
-  r: number;
-  h: number;
-  color: string;
-  cut: boolean; // water tanks are cut away with their building; trunks and hydrants aren't
-}
-export interface Crown {
-  x: number;
-  y: number; // centre
-  z: number;
-  r: number;
-  color: string;
 }
 export interface Mark {
   x: number;
@@ -123,11 +108,12 @@ export interface CityGrid {
   spawns: CarSpawn[];
   /** GTA round: the waterfront: the seawall's west face (water beyond it, −x). */
   water: { x: number };
+  /** For the map: the office's own building and its door, and the landmark tower's centre. */
+  office: Rect & { door: [number, number] };
+  landmark: { x: number; z: number };
   solids: Solid[];
   glows: Glow[];
-  cyls: Cyl[];
-  cones: Cyl[]; // water-tank roofs
-  crowns: Crown[];
+  props: Prop[]; // everything with a model of its own (props.ts): cars, lamps, trees, roof plant…
   marks: Mark[];
   far: Far[]; // the skyline past the drawn blocks
   intersections: { offset: number }[]; // signal clock offsets (ms) for the green wave
@@ -219,9 +205,11 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
 
   const solids: Solid[] = [];
   const glows: Glow[] = [];
-  const cyls: Cyl[] = [];
-  const cones: Cyl[] = [];
-  const crowns: Crown[] = [];
+  const props: Prop[] = [];
+  const prop = (kind: Prop["kind"], x: number, y: number, z: number, rotY = 0, scale: Prop["scale"] = [1, 1, 1], color = "#ffffff") =>
+    props.push({ kind, x, y, z, rotY, scale, color });
+  /** The dark contact under something w × d standing on y. */
+  const contact = (x: number, y: number, z: number, w: number, d: number) => prop("shadow", x, y + 0.008, z, 0, [w * 1.5, 1, d * 1.5]);
   const marks: Mark[] = [];
   const lamps: Slot[] = [];
   const colliders: Box[] = [];
@@ -276,7 +264,32 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     }
 
   // ---- Buildings ----------------------------------------------------------------------------------------
-  const addBuilding = (foot: Rect, kind: Kind, r: () => number, collide: boolean, floorsIn?: number) => {
+  const AWNINGS = ["#2f5f4a", "#8a2f2b", "#2f4a78", "#b5762a", "#40434a"];
+  /** Detail that doesn't change the city's plan (its own random stream): plant on the roof, and on the street face
+   * fire escapes and shop awnings. `face`: which way the street is. */
+  const dress = (foot: Rect, kind: Kind, top: number, floors: number, face: 1 | -1) => {
+    const r = rngFor(seed, "dress", Math.round(foot.x0 * 10), Math.round(foot.z0 * 10));
+    const w = foot.x1 - foot.x0;
+    const d = foot.z1 - foot.z0;
+    const [cx, cz] = [(foot.x0 + foot.x1) / 2, (foot.z0 + foot.z1) / 2];
+    const units = kind === "walkup" ? 1 : 2 + Math.floor(r() * 2);
+    for (let i = 0; i < units; i++) {
+      const x = cx + (r() - 0.5) * (w - 5);
+      const z = cz + (r() - 0.5) * (d - 5);
+      const k = 0.8 + r() * 0.5;
+      prop(r() < 0.55 ? "ac" : "vent", x, top, z, Math.floor(r() * 4) * (Math.PI / 2), [k, k, k]);
+    }
+    const front = face > 0 ? foot.z1 : foot.z0;
+    const turn = face > 0 ? 0 : Math.PI;
+    if (kind === "walkup" && r() < 0.6)
+      for (let f = 1; f < floors; f++) prop("escape", cx, SHOP + (f - 1) * 3.2 + 0.35, front, turn);
+    if (kind === "walkup" || kind === "loft") {
+      const bays = Math.floor(w / 3.8);
+      const color = pick(r, AWNINGS);
+      for (let i = 0; i < bays; i++) if (r() < 0.6) prop("awning", cx + (i - (bays - 1) / 2) * 3.8, 0, front, turn, [1, 1, 1], color);
+    }
+  };
+  const addBuilding = (foot: Rect, kind: Kind, r: () => number, collide: boolean, floorsIn?: number, face: 1 | -1 = 1) => {
     buildings++;
     const w = foot.x1 - foot.x0;
     const d = foot.z1 - foot.z0;
@@ -300,15 +313,12 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
       const color = pick(r, BRICKS);
       part(0, base, h, color, "brick", 3.2, 2.3);
       part(-0.15, base + h, 0.45, "#5e4d42", "roof", 0, 0); // cornice
+      dress(foot, kind, base + h + 0.45, floors, face);
       if (r() < 0.45 && w * d > 120) {
         const tr = 1.2 + r() * 0.5;
         const tx = cx + (r() - 0.5) * (w - 2 * tr - 1);
         const tz = cz + (r() - 0.5) * (d - 2 * tr - 1);
-        const top = base + h + 0.45;
-        for (const [lx, lz] of [[-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7], [0.7, 0.7]])
-          solids.push({ x: tx + lx * tr, y: top, z: tz + lz * tr, w: 0.15, h: 1.8, d: 0.15, color: "#3b3631", style: "roof" });
-        cyls.push({ x: tx, y: top + 1.8, z: tz, r: tr, h: 2.8, color: "#7a5a3c", cut: true });
-        cones.push({ x: tx, y: top + 4.6, z: tz, r: tr + 0.1, h: 1.1, color: "#5b4636", cut: true });
+        prop("tank", tx, base + h + 0.45, tz, s * 6, [tr, 1.02, tr]);
       }
       return;
     }
@@ -324,6 +334,7 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
         roofBox(base + h, up.pw, up.pd, 0.35, 2.4);
       } else {
         const p = part(0, base, h, color, style, 3.6, kind === "loft" ? 2.2 : 3);
+        dress(foot, kind, base + h, floors, face);
         roofBox(base + h, p.pw, p.pd, 0.4, 2.6);
       }
       return;
@@ -400,7 +411,7 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
       if ((kind === "glass" || kind === "deco") && w < 22) kind = "ribbon";
       const depth = kind === "walkup" ? LOT_D * (0.6 + r() * 0.25) : LOT_D;
       const foot = row === "front" ? rect(x - w, x, zr[1] - depth, zr[1]) : rect(x - w, x, zr[0], zr[0] + depth);
-      addBuilding(foot, kind, r, collide);
+      addBuilding(foot, kind, r, collide, undefined, row === "front" ? 1 : -1);
       x -= w;
     }
   };
@@ -413,17 +424,20 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     const kind = lotKind(lot);
     const depth = kind === "walkup" ? (lot.rect.z1 - lot.rect.z0) * (0.65 + r() * 0.2) : lot.rect.z1 - lot.rect.z0;
     const foot = lot.row === "street" ? rect(lot.rect.x0, lot.rect.x1, lot.rect.z1 - depth, lot.rect.z1) : rect(lot.rect.x0, lot.rect.x1, lot.rect.z0, lot.rect.z0 + depth);
-    addBuilding(foot, kind, r, true, kind === "glass" ? lot.floors * 2 : lot.floors);
+    addBuilding(foot, kind, r, true, kind === "glass" ? lot.floors * 2 : lot.floors, lot.row === "street" ? 1 : -1);
   }
 
   // The landmark: one tall setback tower with a spire, on the corner behind the office (block 0, −1), the full
   // depth of its block. Original massing: five tiers, a lit crown, a mast.
   const LANDMARK_W = 46;
+  const landmark = { x: 0, z: 0 };
   {
     const L = lotOf(0, -1);
     const x0 = L.x1 - LANDMARK_W;
     const cx = (x0 + L.x1) / 2;
     const cz = (L.z0 + L.z1) / 2;
+    landmark.x = cx;
+    landmark.z = cz;
     const r = rngFor(seed, "landmark");
     const color = pick(r, ["#cfc6b4", "#bdb4a3", "#d8cfbf"]);
     colliders.push(box(x0, L.x1, L.z0, L.z1));
@@ -461,11 +475,11 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     const r = rngFor(seed, "park", i, j);
     const cx = (L.x0 + L.x1) / 2;
     const cz = (L.z0 + L.z1) / 2;
-    solids.push({ x: cx, y: SLAB_TOP - 0.004, z: cz, w: L.x1 - L.x0, h: 0.05, d: L.z1 - L.z0, color: GRASS, style: "plain" });
+    solids.push({ x: cx, y: SLAB_TOP - 0.004, z: cz, w: L.x1 - L.x0, h: 0.05, d: L.z1 - L.z0, color: GRASS, style: "grass" });
     solids.push({ x: cx, y: SLAB_TOP, z: cz, w: L.x1 - L.x0, h: 0.06, d: 3, color: PAVE, style: "plain" });
     solids.push({ x: cx, y: SLAB_TOP, z: cz, w: 3, h: 0.06, d: L.z1 - L.z0, color: PAVE, style: "plain" });
-    cyls.push({ x: cx, y: SLAB_TOP, z: cz, r: 3.2, h: 0.55, color: "#9b968c", cut: false });
-    cyls.push({ x: cx, y: SLAB_TOP, z: cz, r: 0.35, h: 1.6, color: "#8d887e", cut: false });
+    contact(cx, SLAB_TOP + 0.06, cz, 6.6, 6.6);
+    prop("fountain", cx, SLAB_TOP, cz);
     colliders.push(around(cx, cz, 6.4));
     for (let x = L.x0 + 6; x < L.x1 - 4; x += 11)
       for (let z = L.z0 + 6; z < L.z1 - 4; z += 11) {
@@ -505,57 +519,54 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
   };
 
   // ---- Sidewalk furniture on the walkable blocks --------------------------------------------------------
-  const POLE = "#3d4147";
   const addLamp = (x: number, z: number, rotY: number) => {
     const ax = Math.round(Math.sin(rotY));
     const az = Math.round(Math.cos(rotY));
-    solids.push({ x, y: SLAB_TOP, z, w: 0.14, h: 4.5, d: 0.14, color: POLE, style: "plain" });
-    solids.push({ x: x + ax * 0.45, y: 4.41, z: z + az * 0.45, w: ax ? 0.9 : 0.08, h: 0.08, d: az ? 0.9 : 0.08, color: POLE, style: "plain" });
-    glows.push({ x: x + ax * 0.85, y: 4.4, z: z + az * 0.85, w: ax ? 0.3 : 0.5, h: 0.15, d: az ? 0.3 : 0.5, kind: "head" });
+    prop("lamp", x, SLAB_TOP, z, rotY);
+    contact(x, SLAB_TOP, z, 0.4, 0.4);
+    glows.push({ x: x + ax * 0.85, y: 4.38, z: z + az * 0.85, w: 0.4, h: 0.05, d: 0.4, kind: "head" });
     lamps.push({ kind: "lamp", x, z, rotY });
     colliders.push(around(x, z, 0.3));
   };
   const addSignal = (x: number, z: number, at: number) => {
-    const col = "#2b2f33";
-    solids.push({ x, y: SLAB_TOP, z, w: 0.16, h: 3.2, d: 0.16, color: col, style: "plain" });
-    solids.push({ x, y: 2.45, z, w: 0.3, h: 0.9, d: 0.3, color: col, style: "plain" });
+    prop("signal", x, SLAB_TOP, z);
+    contact(x, SLAB_TOP, z, 0.4, 0.4);
     for (const [nx, nz, road] of [[1, 0, "street"], [-1, 0, "street"], [0, 1, "avenue"], [0, -1, "avenue"]] as const)
       for (const [lamp, y] of [["red", 3.15], ["yellow", 2.9], ["green", 2.65]] as const)
         glows.push({ x: x + nx * 0.16, y, z: z + nz * 0.16, w: nx ? 0.02 : 0.16, h: 0.16, d: nz ? 0.02 : 0.16, kind: "lens", lens: { at, road, lamp } });
     colliders.push(around(x, z, 0.3));
   };
   const addTree = (x: number, z: number, r: () => number) => {
-    solids.push({ x, y: SLAB_TOP - 0.006, z, w: 1.2, h: 0.012, d: 1.2, color: "#4a3f33", style: "plain" });
-    cyls.push({ x, y: SLAB_TOP, z, r: 0.11, h: 2.8, color: "#5b4636", cut: false });
-    crowns.push({ x, y: 3.9 + r() * 0.5, z, r: 1.5 + r() * 0.6, color: pick(r, TREES) });
+    const y = 3.9 + r() * 0.5;
+    const size = 1.5 + r() * 0.6;
+    const spin = ((Math.abs(x * 7.3 + z * 3.1) % 1) + 0.1) * 6;
+    prop("tree", x, SLAB_TOP, z, Math.round(spin) * (Math.PI / 2));
+    prop("crown", x, y, z, spin, [size, size * 0.88, size], pick(r, TREES));
+    contact(x, SLAB_TOP, z, size * 1.5, size * 1.5);
     colliders.push(around(x, z, 0.4));
   };
   const addHydrant = (x: number, z: number) => {
-    cyls.push({ x, y: SLAB_TOP, z, r: 0.16, h: 0.62, color: "#c92a2a", cut: false });
+    prop("hydrant", x, SLAB_TOP, z);
+    contact(x, SLAB_TOP, z, 0.4, 0.4);
     colliders.push(around(x, z, 0.4));
   };
   const addBin = (x: number, z: number) => {
-    solids.push({ x, y: SLAB_TOP, z, w: 0.55, h: 0.9, d: 0.55, color: "#2f4f3a", style: "plain" });
+    prop("bin", x, SLAB_TOP, z);
+    contact(x, SLAB_TOP, z, 0.55, 0.55);
     colliders.push(around(x, z, 0.6));
   };
   /** A subway stair on an avenue sidewalk: a dark opening, green railings on three sides, two green globes. */
   const addSubway = (x: number, z: number, out: 1 | -1) => {
     const L = 3.8;
     const W = 1.7;
-    const green = "#2e5a3c";
-    solids.push({ x, y: SLAB_TOP - 0.004, z, w: W, h: 0.01, d: L, color: "#16181b", style: "plain" });
-    solids.push({ x: x - W / 2, y: SLAB_TOP, z, w: 0.06, h: 1.0, d: L, color: green, style: "plain" });
-    solids.push({ x: x + W / 2, y: SLAB_TOP, z, w: 0.06, h: 1.0, d: L, color: green, style: "plain" });
-    solids.push({ x, y: SLAB_TOP, z: z - (out * L) / 2, w: W, h: 1.0, d: 0.06, color: green, style: "plain" });
-    for (const sx of [-1, 1]) {
-      cyls.push({ x: x + (sx * W) / 2, y: SLAB_TOP, z: z + (out * L) / 2, r: 0.05, h: 1.9, color: green, cut: false });
-      glows.push({ x: x + (sx * W) / 2, y: 2.05, z: z + (out * L) / 2, w: 0.3, h: 0.3, d: 0.3, kind: "globe" });
-    }
+    prop("subway", x, SLAB_TOP, z, out > 0 ? 0 : Math.PI);
+    contact(x, SLAB_TOP, z, W + 0.3, L + 0.3);
+    for (const sx of [-1, 1]) glows.push({ x: x + (sx * W) / 2, y: 2.07, z: z + (out * L) / 2, w: 0.27, h: 0.3, d: 0.27, kind: "globe" });
     colliders.push(around(x, z, W + 0.1, L + 0.1));
   };
-  const addNewsstand = (x: number, z: number) => {
-    solids.push({ x, y: SLAB_TOP, z, w: 3.2, h: 2.4, d: 1.6, color: "#3d5a4a", style: "plain" });
-    solids.push({ x, y: 2.41, z, w: 3.6, h: 0.12, d: 2.1, color: "#2b2f33", style: "plain" });
+  const addNewsstand = (x: number, z: number, rotY: number) => {
+    prop("newsstand", x, SLAB_TOP, z, rotY);
+    contact(x, SLAB_TOP, z, 3.3, 1.7);
     colliders.push(around(x, z, 3.3, 1.7));
   };
   const addCar = (x: number, z: number, alongX: boolean, r: () => number) => {
@@ -563,14 +574,9 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     const body = cab ? CAB : pick(r, CARS);
     const L = 4.5;
     const W = 1.8;
-    const sz = (l: number, w: number) => (alongX ? { w: l, d: w } : { w, d: l });
-    const back = (r() < 0.5 ? 1 : -1) * 0.3;
-    solids.push({ x, y: STREET_Y, z, ...sz(L - 0.3, W - 0.1), h: 0.35, color: "#15171a", style: "plain" });
-    solids.push({ x, y: STREET_Y + 0.3, z, ...sz(L, W), h: 0.6, color: body, style: "plain" });
-    const cx = alongX ? x + back : x;
-    const cz = alongX ? z : z + back;
-    solids.push({ x: cx, y: STREET_Y + 0.9, z: cz, ...sz(2.4, W - 0.2), h: 0.52, color: "#22272e", style: "plain" });
-    if (cab) glows.push({ x: cx, y: STREET_Y + 1.52, z: cz, ...(alongX ? { w: 0.25, d: 0.7 } : { w: 0.7, d: 0.25 }), h: 0.18, kind: "cab" });
+    const back = r() < 0.5; // which way it faces
+    prop(cab ? "cab" : "car", x, STREET_Y, z, (alongX ? Math.PI / 2 : 0) + (back ? Math.PI : 0), [1, 1, 1], body);
+    contact(x, STREET_Y, z, alongX ? L : W, alongX ? W : L);
     const hit = alongX ? around(x, z, L, W) : around(x, z, W, L);
     colliders.push(hit);
     carColliders.push(hit); // GTA round: the driven car hits parked ones too
@@ -620,7 +626,7 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
             continue;
           }
           if (wantStand && slot === 5) {
-            addNewsstand(...at(s, 0.6 + 0.8));
+            addNewsstand(...at(s, 0.6 + 0.8), side.rotY + Math.PI); // open to the walkers
             continue;
           }
           const roll = r();
@@ -805,13 +811,7 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     const lz = (fz - Math.floor(fz)) * PZ;
     return lx > blockW || lz > blockD ? STREET_Y : 0;
   };
-  const barrier = (x: number, z: number, alongX: boolean) => {
-    const y = groundAt(x, z) === 0 ? SLAB_TOP : STREET_Y;
-    const blue = "#2f5fb3";
-    solids.push({ x, y: y + 0.75, z, w: alongX ? 2.3 : 0.1, h: 0.28, d: alongX ? 0.1 : 2.3, color: blue, style: "plain" });
-    for (const k2 of [-0.9, 0.9])
-      solids.push({ x: alongX ? x + k2 : x, y, z: alongX ? z : z + k2, w: alongX ? 0.08 : 0.5, h: 0.8, d: alongX ? 0.5 : 0.08, color: "#e9e6df", style: "plain" });
-  };
+  const barrier = (x: number, z: number, alongX: boolean) => prop("barrier", x, groundAt(x, z) === 0 ? SLAB_TOP : STREET_Y, z, alongX ? 0 : Math.PI / 2);
   for (let s = -WALK_Z; s <= WALK_Z + 1; s++) {
     const [sz0, sz1] = streetZ(s);
     // Round 14: a gap over the travel lanes, so the moving cars pass (the boundary wall still holds the walker).
@@ -886,11 +886,11 @@ export function buildCityGrid(layout: OfficeLayout, seed: number): CityGrid {
     carColliders,
     spawns,
     water: { x: seawall },
+    office: { ...rect(b.minX, b.maxX, b.minZ, b.maxZ), door: [layout.door[0], layout.door[1]] },
+    landmark,
     solids,
     glows,
-    cyls,
-    cones,
-    crowns,
+    props,
     marks,
     far,
     intersections,

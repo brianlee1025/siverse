@@ -201,8 +201,12 @@ export function protectedFileRules(): string[] {
 const PROTECTED_CODE = [
   "data/**", ".env*", ".git/**", "node_modules/**", ".claude/**", "package.json", "package-lock.json",
   "server/commands.ts", "server/claudeCli.ts", "server/ccWorker.ts", "server/ccManager.ts", "server/security.ts",
+  "server/codexCli.ts", "server/codexWorker.ts", "server/codexManager.ts",
   "scripts/siverse-worker-mcp.mjs", "scripts/siverse-mcp.mjs",
 ];
+
+/** The same as paths on this computer, for the codex engine's sandbox. `.env*` is covered by its secrets. */
+export const protectedCodeFiles = () => PROTECTED_CODE.filter((p) => p !== ".env*").map((p) => path.join(ROOT_DIR, p.replace("/**", "")));
 
 export const protectedCodePaths = () =>
   PROTECTED_CODE.map((p) => (p === "data/**" ? "data/ (except your notes folders)" : p.replace("/**", "/")));
@@ -242,10 +246,11 @@ function dataRules(keep: string[]): string[] {
 
 let hiddenEnv: () => string[] = () => [];
 
-/** Environment variables Claude Code runs must never get, e.g. the secrets of approved commands. */
-export function hideFromClaudeCode(names: () => string[]) {
+/** Environment variables Claude Code and Codex runs must never get, e.g. the secrets of approved commands. */
+export function hideFromRuns(names: () => string[]) {
   hiddenEnv = names;
 }
+export const hiddenEnvNames = () => hiddenEnv();
 
 function claudeCodeEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, SIVERSE_RUN: "1", ...extra };
