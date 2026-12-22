@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { isClaudeCode, type ServerMessage, type Snapshot } from "../shared/types";
-import { createTaskWatcher, share } from "./snapshot";
+import { isWatched, type ServerMessage, type Snapshot } from "../shared/types";
+import { applyUpdate, createTaskWatcher, share } from "./snapshot";
 
 export type Modal =
   | { type: "settings" }
@@ -18,7 +18,7 @@ export interface Toast {
 
 /** Office tasks waiting for the boss's OK, oldest first. */
 function asking(snapshot: Snapshot | null) {
-  return (snapshot?.tasks ?? []).filter((t) => t.approval && !isClaudeCode(t));
+  return (snapshot?.tasks ?? []).filter((t) => t.approval && !isWatched(t));
 }
 
 const askText = (n: number, text: string) => (n > 1 ? `✋ ${n} need your OK` : text);
@@ -97,13 +97,19 @@ function loadWalkPrefs(): WalkPrefs {
   }
 }
 
-export type WalkTarget = { kind: "department"; id: string } | { kind: "desk" } | { kind: "car"; index: number } | null;
+export type WalkTarget = { kind: "department"; id: string } | { kind: "desk" } | { kind: "lift" } | { kind: "car"; index: number } | null;
 
 interface UIState {
   snapshot: Snapshot | null;
   lightPin: LightPin;
   setLightPin: (pin: LightPin) => void; // saved in this browser
   startOutside: boolean; // ?view=outside: CameraRig frames from further out once, then clears it
+  cityView: boolean; // zoomed out or panned away from the office: the city shows (Exterior writes it; not saved)
+  homeTick: number; // "Back to the office": CameraRig frames the office again when it changes
+  goHome: () => void;
+  floor: number; // which floor of the office is shown, from 0; OfficeScene keeps it within the building (not saved)
+  focusFloor: (floor: number) => void; // shows a floor; from the city view the camera comes back to the office too
+  liftTo: number | null; // walk mode: where the lift is taking you (WalkControls clears it on arrival)
   showColliders: boolean; // ?colliders: draw the walk-mode colliders on the floor (not saved)
   viewMode: "office" | "walk"; // walk = first-person (not saved; ?view=walk starts in it)
   setViewMode: (mode: UIState["viewMode"]) => void;
@@ -112,6 +118,7 @@ interface UIState {
   walkTo: { departmentId: string } | { street: true } | { car: true } | null; // "Walk there" ({ street } = ?view=walk&at=street, { car } = &at=car, in the first car): WalkControls moves the boss in front of that team, then clears it (not saved)
   driving: boolean; // GTA round: in a car (WalkControls writes it on a change; the HUD shows the speedometer)
   walkToDepartment: (departmentId: string) => void;
+  mapOpen: boolean; // the full city map covers the 3D view, which then stops drawing (MapHud writes it)
   walkPlace: string | null; // where you stand outside, for the walk HUD chip (not saved)
   walkPrefs: WalkPrefs; // saved in this browser
   setWalkPrefs: (patch: Partial<WalkPrefs>) => void;
@@ -128,7 +135,7 @@ interface UIState {
   unseen: number; // tasks finished or failed while the tab was hidden
   chatOpen: boolean; // only matters on narrow screens
   boardOpen: boolean;
-  chatTab: "manager" | "claude-code";
+  chatTab: "manager" | "live"; // "live": what Claude Code or Codex is doing
   seenFailed: string[];
   selectTask: (id: string | null) => void;
   markFailedSeen: (ids: string[]) => void;
@@ -156,9 +163,15 @@ export const useStore = create<UIState>((set, get) => ({
     set({ lightPin });
   },
   startOutside: false,
+  cityView: false,
+  homeTick: 0,
+  goHome: () => set((s) => ({ homeTick: s.homeTick + 1 })),
+  floor: 0,
+  focusFloor: (floor) => set((s) => ({ floor, homeTick: s.homeTick + (s.cityView ? 1 : 0) })),
+  liftTo: null,
   showColliders: false,
   viewMode: "office",
-  setViewMode: (viewMode) => set({ viewMode, walkNote: null, walkTarget: null, walkPlace: null, driving: false }),
+  setViewMode: (viewMode) => set({ viewMode, liftTo: null, walkNote: null, walkTarget: null, walkPlace: null, driving: false }),
   driving: false,
   walkPlace: null,
   walkPrefs: loadWalkPrefs(),
@@ -174,6 +187,7 @@ export const useStore = create<UIState>((set, get) => ({
   walkNote: null,
   walkTarget: null,
   walkTo: null,
+  mapOpen: false,
   // A fresh object every click (identity is the pulse). Mounts walk mode if it isn't on yet.
   walkToDepartment: (departmentId) => set({ walkTo: { departmentId }, viewMode: "walk", walkNote: null, walkTarget: null }),
   showFps: false,
@@ -260,9 +274,10 @@ export function connect() {
       } catch {
         return; // A broken frame: the next snapshot is only moments away.
       }
-      if (message.type !== "snapshot") return;
       const previous = useStore.getState().snapshot;
-      const snapshot = share(previous, message.data);
+      if (message.type === "update" && !previous) return;
+      const snapshot = message.type === "update" ? applyUpdate(previous!, message.data) : share(previous, message.data);
+      if (!snapshot) return ws.close(); // out of step: connecting again brings the whole office
       const events = watcher.update(snapshot);
       if (snapshot !== previous) useStore.setState({ snapshot });
       const { showToast, showAsk, syncAsk } = useStore.getState();

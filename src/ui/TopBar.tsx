@@ -1,7 +1,7 @@
 import type { PlanView, Snapshot, UsageWindow } from "../../shared/types";
-import { isClaudeCode } from "../../shared/types";
+import { ASSISTANT_NAME, isWatched, type Assistant } from "../../shared/types";
 import { api, useStore } from "../store";
-import { claudeCodeIsLive } from "../claudeCode";
+import { assistantIsLive } from "../live";
 import { formatTime } from "../format";
 
 export function TopBar({ snapshot }: { snapshot: Snapshot }) {
@@ -12,18 +12,19 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
   const setChatOpen = useStore((s) => s.setChatOpen);
   const setBoardOpen = useStore((s) => s.setBoardOpen);
   const setChatTab = useStore((s) => s.setChatTab);
-  const officeTasks = snapshot.tasks.filter((t) => !isClaudeCode(t));
+  const officeTasks = snapshot.tasks.filter((t) => !isWatched(t));
   const working = officeTasks.filter((t) => t.status === "working").length;
   const queued = officeTasks.filter((t) => t.status === "queued").length;
   // Finished since local midnight. The server sends only the latest 60 finished tasks (server/store.ts:22),
   // so a day with more than that undercounts.
   const midnight = new Date().setHours(0, 0, 0, 0);
   const done = officeTasks.filter((t) => t.status === "done" && (t.finishedAt ?? 0) >= midnight).length;
-  const live = claudeCodeIsLive(snapshot);
-  const { aiOffice } = snapshot.settings;
-  const liveTasks = snapshot.tasks.filter((t) => isClaudeCode(t) && t.status === "working");
-  const openClaudeCode = () => {
-    setChatTab("claude-code");
+  const live = assistantIsLive(snapshot);
+  const { aiOffice, assistant } = snapshot.settings;
+  const name = ASSISTANT_NAME[assistant];
+  const liveTasks = snapshot.tasks.filter((t) => isWatched(t) && t.status === "working");
+  const openLive = () => {
+    setChatTab("live");
     setChatOpen(true);
   };
 
@@ -38,24 +39,24 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
           <strong>{snapshot.settings.companyName}</strong>
           <small>
             {aiOffice
-              ? snapshot.settings.engine === "claude-code"
-                ? "Siverse office · on your Claude plan"
+              ? snapshot.settings.engine !== "api"
+                ? `Siverse office · on your ${assistant === "codex" ? "Codex" : "Claude"} plan`
                 : "Siverse office"
-              : "Watching Claude Code"}
+              : `Watching ${name}`}
           </small>
         </div>
       </div>
       <div className="topbar__stats">
         {aiOffice ? (
           <>
-            <Stat label="departments" value={snapshot.departments.filter((d) => !isClaudeCode(d)).length} />
+            <Stat label="departments" value={snapshot.departments.filter((d) => !isWatched(d)).length} />
             <Stat label="working" value={`${working}/${snapshot.maxConcurrentWorkers}`} />
             <Stat label="queued" value={queued} />
             <Stat label="done today" value={done} title="Finished since midnight" />
           </>
         ) : (
           <>
-            <Stat label="projects" value={snapshot.departments.length} />
+            <Stat label="departments" value={snapshot.departments.length} />
             <Stat label="sessions" value={liveTasks.filter((t) => t.kind === "session").length} />
             <Stat label="subagents" value={liveTasks.filter((t) => t.kind === "subagent").length} />
           </>
@@ -75,14 +76,14 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
               Reconnecting…
             </span>
           ))}
-        <PlanMeter plan={snapshot.plan} />
+        <PlanMeter plan={snapshot.plan} assistant={assistant} />
         <button
           className={`btn btn--ghost cc-pill${live ? " cc-pill--live" : ""}`}
-          onClick={openClaudeCode}
-          title={snapshot.claudeCode.hooksInstalled ? "Claude Code is connected" : "Connect Claude Code"}
+          onClick={openLive}
+          title={snapshot.live.connected ? `${name} is connected` : `Connect ${name}`}
         >
           <span className={`live-dot${live ? " live-dot--on" : ""}`} />
-          <span className="hide-sm">Claude Code</span>
+          <span className="hide-sm">{name}</span>
         </button>
         {aiOffice && (
           <button className="btn btn--ghost" onClick={() => openModal({ type: "drive" })}>
@@ -103,35 +104,45 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-const PLAN_NAMES: Record<string, string> = { pro: "Pro", max: "Max", team: "Team", enterprise: "Enterprise", free: "Free" };
+const PLAN_NAMES: Record<string, string> = { pro: "Pro", max: "Max", team: "Team", enterprise: "Enterprise", free: "Free", plus: "Plus", prolite: "Pro Lite", business: "Business", edu: "Edu" };
 
-/** Your Claude plan and what is left of its 5-hour and weekly limits. */
-function PlanMeter({ plan }: { plan: PlanView }) {
+/** Your plan and what is left of its 5-hour and weekly limits. */
+function PlanMeter({ plan, assistant }: { plan: PlanView; assistant: Assistant }) {
   if (!plan.cli || plan.signedIn === null) return null;
+  const codex = assistant === "codex";
   if (!plan.signedIn) {
     return (
       <span
         className="pill pill--warn"
-        title="Siverse uses the Claude Code CLI on this computer, and it isn't signed in. Run it in a terminal and type /login."
+        title={
+          codex
+            ? "Siverse uses the Codex CLI on this computer, and it isn't signed in. Sign in to the Codex app, or run codex login in a terminal."
+            : "Siverse uses the Claude Code CLI on this computer, and it isn't signed in. Run it in a terminal and type /login."
+        }
       >
-        Claude Code: not signed in
+        <span className="hide-sm">{ASSISTANT_NAME[assistant]}: </span>not signed in
       </span>
     );
   }
-  const name = plan.plan ? (PLAN_NAMES[plan.plan] ?? plan.plan) : "Claude";
+  const name = plan.plan ? (PLAN_NAMES[plan.plan] ?? plan.plan) : codex ? "Codex" : "Claude";
   const updated = plan.updatedAt ? `Usage as of ${formatTime(plan.updatedAt)}.` : "No usage reported yet.";
   return (
-    <div className={`plan${plan.limited ? " plan--limited" : ""}`} title={`Your Claude ${name} plan. ${updated}`}>
+    <div className={`plan${plan.limited ? " plan--limited" : ""}`} title={`Your ${codex ? "ChatGPT" : "Claude"} ${name} plan. ${updated}`}>
       <span className="plan__name">{name}</span>
-      <Meter label="5h" window={plan.fiveHour} />
-      <Meter label="Week" window={plan.sevenDay} className="hide-sm" />
+      {/* Codex plans can have only one of the two limits. */}
+      {!(codex && plan.sevenDay && !plan.fiveHour) && <Meter label="5h" window={plan.fiveHour} assistant={assistant} />}
+      <Meter label="Week" window={plan.sevenDay} className={codex && !plan.fiveHour ? "" : "hide-sm"} assistant={assistant} />
       <button
         type="button"
         className="plan__check"
         onClick={() => api("POST", "/api/plan/check")}
         disabled={plan.checking}
         aria-label="Check usage now"
-        title="Check now. This runs a tiny Claude Code request on Haiku, which uses a sliver of your plan. Usage also updates by itself whenever the office runs on Claude Code."
+        title={
+          codex
+            ? "Codex reports its usage in its chat logs, so this updates by itself whenever you use Codex. It costs nothing."
+            : "Check now. This runs a tiny Claude Code request on Haiku, which uses a sliver of your plan. Usage also updates by itself whenever the office runs on Claude Code."
+        }
       >
         {plan.checking ? "…" : "↻"}
       </button>
@@ -139,12 +150,14 @@ function PlanMeter({ plan }: { plan: PlanView }) {
   );
 }
 
-function Meter({ label, window, className = "" }: { label: string; window: UsageWindow | null; className?: string }) {
+function Meter({ label, window, assistant, className = "" }: { label: string; window: UsageWindow | null; assistant: Assistant; className?: string }) {
   const left = window ? Math.max(0, 100 - window.usedPercent) : null;
   const tone = left === null ? "unknown" : left > 50 ? "ok" : left > 20 ? "low" : "out";
   const title = window
     ? `${label}: ${Math.round(window.usedPercent)}% used, ${Math.round(left ?? 0)}% left. Resets ${formatTime(window.resetsAt)}.`
-    : `${label}: unknown until Siverse's next Claude Code run. Press ↻ to check now.`;
+    : assistant === "codex"
+      ? `${label}: unknown until Codex reports it, which it does whenever you use it.`
+      : `${label}: unknown until Siverse's next Claude Code run. Press ↻ to check now.`;
   return (
     <span className={`meter meter--${tone} ${className}`} title={title}>
       <span className="meter__label">{label}</span>

@@ -1,8 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
-import { Html } from "@react-three/drei";
 import { Vector3, type Group } from "three";
-import type { Department, Employee, Task } from "../../shared/types";
+import { isWatched, type Department, type Employee, type Task } from "../../shared/types";
 import {
   aisle,
   BUBBLE_Z,
@@ -17,6 +16,8 @@ import {
 } from "../layout";
 import { inkFor } from "../colors";
 import { useStore } from "../store";
+import { passLift } from "../world/lift";
+import Label from "./Label";
 import { lookFor, Person, type Motion } from "./Person";
 
 const WALK_SPEED = 2.6; // units per second
@@ -74,8 +75,8 @@ export const Worker = memo(function Worker({ task, department, layout, selected,
   const motion = useRef<Motion>({ walking: false, sitting: false, typing: false });
   const nav = useRef<{ waypoints: Vector3[]; index: number } | null>(null);
   const [gone, setGone] = useState(false);
-  // Claude Code subagents share names like "Explore", so give each one its own look.
-  const seed = task.source === "claude-code" ? task.id : (task.workerName ?? task.id);
+  // Watched subagents share names like "Explore", so give each one its own look.
+  const seed = isWatched(task) ? task.id : (task.workerName ?? task.id);
   const look = useMemo(() => lookFor(seed), [seed]);
 
   // Place the worker before the first paint: walking in from the door, or already seated.
@@ -100,6 +101,11 @@ export const Worker = memo(function Worker({ task, department, layout, selected,
   useFrame((_, delta) => {
     const g = group.current;
     if (!g || gone) return;
+    // Upstairs they come and go by the lift, and wait for its doors.
+    if (layout.lift && layout.floor > 0 && nav.current && nav.current.index < nav.current.waypoints.length && !passLift(layout.lift, g.position.x, g.position.z)) {
+      pose(motion.current, "standing");
+      return;
+    }
     if (nav.current && walk(g, nav.current, delta)) {
       pose(motion.current, "walking");
       return;
@@ -141,10 +147,10 @@ export const Worker = memo(function Worker({ task, department, layout, selected,
       {selected && (
         <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[0.42, 0.52, 32]} />
-          <meshBasicMaterial color={department.color} />
+          <meshStandardMaterial color={department.color} emissive={department.color} emissiveIntensity={0.7} roughness={0.4} />
         </mesh>
       )}
-      <Html position={[0, bubbleHeight(task.deskIndex ?? 0), 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
+      <Label position={[0, bubbleHeight(task.deskIndex ?? 0), 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
         <div
           className={`bubble${asking ? " bubble--ask" : failed ? " bubble--failed" : ""}${selected ? " bubble--selected" : ""}`}
           onClick={() => onSelect(task.id)}
@@ -154,7 +160,7 @@ export const Worker = memo(function Worker({ task, department, layout, selected,
           </span>
           {bubble && <span className="bubble__text">{bubble}</span>}
         </div>
-      </Html>
+      </Label>
     </group>
   );
 });
@@ -335,10 +341,10 @@ export const StaffMember = memo(function StaffMember({
       {selected && (
         <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[0.42, 0.52, 32]} />
-          <meshBasicMaterial color={department.color} />
+          <meshStandardMaterial color={department.color} emissive={department.color} emissiveIntensity={0.7} roughness={0.4} />
         </mesh>
       )}
-      <Html position={[0, bubbleHeight(employee.deskIndex), 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
+      <Label position={[0, bubbleHeight(employee.deskIndex), 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
         <div
           ref={bubbleRef}
           className={`bubble${task || recent || flagged ? "" : " bubble--idle"}${quiet ? " bubble--quiet" : ""}${asking ? " bubble--ask" : recentFailed || flagged ? " bubble--failed" : ""}${selected ? " bubble--selected" : ""}`}
@@ -361,7 +367,7 @@ export const StaffMember = memo(function StaffMember({
             text && <span className="bubble__text">{text}</span>
           )}
         </div>
-      </Html>
+      </Label>
     </group>
   );
 });

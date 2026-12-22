@@ -1,5 +1,5 @@
-import type { Snapshot, Task, TaskStatus } from "../shared/types";
-import { isClaudeCode } from "../shared/types";
+import type { Snapshot, SnapshotUpdate, Task, TaskStatus } from "../shared/types";
+import { isWatched } from "../shared/types";
 import { APPROVAL_TIMEOUT_MINUTES, chainFrom, chainRoot, failureKind } from "./failures";
 import { duration } from "./ui/Elapsed";
 
@@ -38,10 +38,29 @@ export function share(prev: Snapshot | null, next: Snapshot): Snapshot {
     commands: shareList(prev.commands, next.commands),
     chat: shareList(prev.chat, next.chat),
     manager: shareValue(prev.manager, next.manager),
-    claudeCode: shareValue(prev.claudeCode, next.claudeCode),
+    live: shareValue(prev.live, next.live),
     plan: shareValue(prev.plan, next.plan),
   };
   return (Object.keys(out) as (keyof Snapshot)[]).every((key) => out[key] === prev[key]) ? prev : out;
+}
+
+/** The office with an update applied; unchanged parts stay the same objects. Null if a part is missing: ask for it all again. */
+export function applyUpdate(prev: Snapshot, update: SnapshotUpdate): Snapshot | null {
+  const out: Record<string, unknown> = { ...prev };
+  for (const [key, value] of Object.entries(update)) {
+    const before = prev[key as keyof Snapshot];
+    if (!Array.isArray(before)) {
+      out[key] = value;
+      continue;
+    }
+    const { changed, ids } = value as { changed: { id: string }[]; ids?: string[] };
+    const byId = new Map((before as { id: string }[]).map((item) => [item.id, item]));
+    for (const item of changed) byId.set(item.id, item);
+    const list = (ids ?? (before as { id: string }[]).map((item) => item.id)).map((id) => byId.get(id));
+    if (list.includes(undefined)) return null;
+    out[key] = list;
+  }
+  return out as unknown as Snapshot;
 }
 
 export interface TaskEvent {
@@ -57,7 +76,7 @@ export interface TaskEvent {
  * Turns snapshot changes into "finished", "couldn't finish" and "needs your OK" events. The first
  * snapshot after a page load only seeds it, so a load doesn't replay old tasks. After a reconnect it
  * keeps what it saw, and the first snapshot sums up the gap as one "back" event instead of a burst.
- * Claude Code tasks are skipped: their subagents finish all the time.
+ * Watched Claude Code and Codex tasks are skipped: their subagents finish all the time.
  */
 export function createTaskWatcher() {
   let seen: Map<string, Seen> | null = null;
@@ -70,7 +89,7 @@ export function createTaskWatcher() {
       const events: TaskEvent[] = [];
       const next = new Map<string, Seen>();
       for (const task of snapshot.tasks) {
-        if (isClaudeCode(task)) continue;
+        if (isWatched(task)) continue;
         const missed = task.commandRuns?.filter((r) => r.outcome === "no-answer") ?? [];
         const now = { status: task.status, asking: Boolean(task.approval), noAnswer: missed.length };
         next.set(task.id, now);
