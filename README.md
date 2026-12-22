@@ -87,7 +87,7 @@ In **Settings**, switch on **AI office** and choose **Claude Code on this comput
 - Siverse finds the CLI on your `PATH`, or the copy the Claude desktop app keeps, and shows which one in Settings. Set `CLAUDE_CODE_BIN` to point it somewhere else.
 - **Sign in once first.** Run that CLI in a terminal and use `/login`, so it can run on its own. (The desktop app's own copy uses the app's sign-in only while the app runs it.)
 - Each worker runs in its department's folder on the drive and can only write there and in its department's notes. It can read the whole drive and, for now, other files on your computer too (see [Safety notes](#safety-notes)). It uses the web only if the department allows it. No shell, no MCP servers from your own Claude Code setup.
-- The manager gets the office's tools (departments, tasks, schedules, results) through a small MCP server, `scripts/siverse-mcp.mjs`, that calls this server's local API. Its conversation is resumed for every message; **☀️ New day** starts a fresh one.
+- The manager gets the office's tools (departments, tasks, schedules, results) through a small MCP server, `scripts/siverse-mcp.mjs`, that calls this server's local API. Its conversation is resumed for every message until an hour passes without one or it reaches about 60,000 tokens. The next message then starts a fresh one that gets the last few chat messages, so a long-running chat doesn't use more and more of your plan. **☀️ New day** starts a fresh one without them. The manager's notes always stay.
 - Department notes are the same files for both engines, so switching keeps what each department has learned.
 - **Plan and usage in the top bar.** Siverse shows your plan (from `claude auth status`) and how much of its 5-hour and weekly limits is left, with reset times on hover. The numbers come from the usage report Claude Code makes on every run, so they update whenever the office works. **↻** checks now with a tiny Haiku request, which uses a sliver of your plan. Limits are per account, so this includes your other Claude use as of that moment. If the CLI isn't signed in, the top bar says so.
 - These runs work in `workspace/` and `data/`, so the **Watch Claude Code** view leaves them out instead of showing them twice.
@@ -152,7 +152,7 @@ Siverse remembers at three levels:
 
 ### Models and cost
 
-By default both the manager and the workers use **Claude Opus 5.5**. You can change either one in Settings. Each running worker is its own stream of API calls, so cost grows with how busy the office is. Setting the worker model to Claude Sonnet 5.5 or Haiku 4.5 makes a busy office much cheaper. Each task's detail card shows the tokens it used.
+By default both the manager and the workers use **Claude Opus 5.5**. You can change either one in Settings. Each running worker is its own stream of API calls, so cost grows with how busy the office is. Setting the worker model to Claude Sonnet 5.5 or Haiku 4.5 makes a busy office much cheaper. Each task's detail card shows the tokens it used, and the line under the chat box shows the manager's: the size of the chat, the last message and today.
 
 Requests use adaptive thinking with progress updates (`display: "updates"`), which is what fills the speech bubbles. They also use prompt caching, and server-side refusal fallbacks (`fallbacks: "default"`) on models that support them.
 

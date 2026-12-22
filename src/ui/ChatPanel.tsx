@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
-import type { ChatMessage, Snapshot } from "../../shared/types";
+import type { ChatMessage, ManagerSpend, ManagerUsageView, Snapshot } from "../../shared/types";
 import { api, useStore } from "../store";
 import { claudeCodeIsLive } from "../claudeCode";
 import { useDraft } from "../drafts";
@@ -235,6 +235,7 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
           Send
         </button>
       </form>
+      <ManagerUsage usage={snapshot.manager.usage} />
     </>
   );
 
@@ -293,6 +294,31 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
         managerView
       )}
     </aside>
+  );
+}
+
+const tokens = (n: number) => (n < 1000 ? String(n) : n < 999_500 ? `${(n / 1000).toFixed(n < 9950 ? 1 : 0)}k` : `${(n / 1e6).toFixed(1)}M`);
+const totalTokens = (s: ManagerSpend) => s.inputTokens + s.outputTokens + s.cacheReadTokens + s.cacheWriteTokens;
+const cost = (s: ManagerSpend) => (s.costUsd === undefined ? "" : s.costUsd > 0 && s.costUsd < 0.01 ? " (<$0.01)" : ` (~$${s.costUsd.toFixed(2)})`);
+const breakdown = (s: ManagerSpend) =>
+  `${s.inputTokens.toLocaleString()} in, ${s.outputTokens.toLocaleString()} out, ${s.cacheReadTokens.toLocaleString()} cached, ${s.cacheWriteTokens.toLocaleString()} written to cache`;
+
+/** What the manager's chat uses: tasks show their own usage in their detail card. */
+function ManagerUsage({ usage }: { usage: ManagerUsageView }) {
+  const { contextTokens, last, today, todayMessages } = usage;
+  if (!last) return null;
+  const title = [
+    "Chat size is what every new message sends again.",
+    `Last message: ${breakdown(last)}.`,
+    `Today, ${todayMessages} message${todayMessages === 1 ? "" : "s"}: ${breakdown(today)}.`,
+    ...(last.costUsd === undefined ? [] : ["Dollars are what it would have cost on the API, not a bill."]),
+  ].join("\n");
+  return (
+    <p className="chat__usage" title={title}>
+      Tokens: chat size {contextTokens === null ? "0" : tokens(contextTokens)} · last message {tokens(totalTokens(last))}
+      {cost(last)} · today {tokens(totalTokens(today))}
+      {cost(today)}
+    </p>
   );
 }
 

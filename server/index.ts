@@ -43,6 +43,7 @@ import {
   startScheduleClock,
   updateSchedule,
 } from "./schedules";
+import { loadManagerUsage } from "./managerUsage";
 import { checkUsageNow, refreshPlan, startPlanWatch } from "./planUsage";
 import { isLocalRequest, localOnly } from "./security";
 import { aiOfficeEnabled, loadSettings, updateSettings } from "./settings";
@@ -62,6 +63,7 @@ import {
 loadSettings();
 loadState();
 loadManagerHistory();
+loadManagerUsage();
 
 const app = express();
 app.disable("x-powered-by");

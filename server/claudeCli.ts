@@ -118,18 +118,26 @@ function probe(file: string): ClaudeCli | null {
 
 // ---- running it ---------------------------------------------------------------------------
 
+export interface StreamUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+}
+
 /** One line of `--output-format stream-json`. Only the fields Siverse reads are typed. */
 export interface StreamEvent {
   type: string;
   subtype?: string;
   session_id?: string;
-  message?: { content?: ContentBlock[] };
+  parent_tool_use_id?: string | null;
+  message?: { content?: ContentBlock[]; usage?: StreamUsage }; // usage: that one request's
   // type "result":
   is_error?: boolean;
   result?: string;
   total_cost_usd?: number;
   num_turns?: number;
-  usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+  usage?: StreamUsage; // every request of the run, added up
   // type "rate_limit_event": the account's plan usage, reported on every run.
   rate_limit_info?: RateLimitInfo;
 }

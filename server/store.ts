@@ -6,6 +6,7 @@ import { isClaudeCode } from "../shared/types";
 import { isInstalled as claudeCodeHooksInstalled } from "./claudeCodeHooks";
 import { DATA_DIR, MAX_CONCURRENT_WORKERS } from "./config";
 import { commandViews } from "./commands";
+import { managerUsageView } from "./managerUsage";
 import { planView } from "./planUsage";
 import { settingsView } from "./settings";
 
@@ -126,7 +127,7 @@ export function snapshot(): Snapshot {
     schedules: state.schedules,
     commands: commandViews(),
     chat: state.chat.slice(-SNAPSHOT_CHAT),
-    manager: { ...managerStatus },
+    manager: { ...managerStatus, usage: managerUsageView() },
     maxConcurrentWorkers: MAX_CONCURRENT_WORKERS,
     claudeCode: { hooksInstalled: hooksInstalled(), ...claudeCodeLive },
     plan: planView(),
