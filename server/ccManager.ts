@@ -12,7 +12,7 @@ import {
   type StreamUsage,
 } from "./claudeCli";
 import { COMPANY_MEMORY_DIR, DATA_DIR, PORT } from "./config";
-import type { ChatMessage } from "../shared/types";
+import type { ChatMessage, ManagerSpend } from "../shared/types";
 import { forgetManagerContext, recordManagerUsage } from "./managerUsage";
 import { getSettings } from "./settings";
 import { addChat, changed, managerStatus, state } from "./store";
@@ -26,7 +26,7 @@ import { addChat, changed, managerStatus, state } from "./store";
 const DESK_DIR = path.join(DATA_DIR, "manager-desk");
 const SESSION_FILE = path.join(DATA_DIR, "manager-claude-code.json");
 const MCP_CONFIG_FILE = path.join(DATA_DIR, "manager-mcp.json");
-const MCP_SERVER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "siverse-mcp.mjs");
+export const MANAGER_MCP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "siverse-mcp.mjs");
 
 // Claude Code's prompt cache lasts an hour. After that, resuming pays to send everything again.
 const MAX_IDLE_MS = 60 * 60_000;
@@ -35,12 +35,13 @@ const MAX_CONTEXT_TOKENS = 60_000;
 const CARRY_MESSAGES = 8;
 const CARRY_MESSAGE_CHARS = 1000;
 
-interface Session {
+export interface Session {
   sessionId: string;
   lastStatus?: string; // the office status as the conversation last saw it
   lastUsedAt?: number;
   contextTokens?: number; // its size after the last reply
   costUsd?: number; // what Claude Code reports for the whole conversation so far
+  used?: Pick<ManagerSpend, "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWriteTokens">; // codex engine: what the conversation has used so far
   since?: number; // when the chat began: the first message after the last "New day"
 }
 
@@ -120,7 +121,7 @@ function writeMcpConfig() {
       siverse: {
         type: "stdio",
         command: process.execPath,
-        args: [MCP_SERVER],
+        args: [MANAGER_MCP],
         env: { SIVERSE_URL: `http://127.0.0.1:${PORT}` },
       },
     },
@@ -128,7 +129,7 @@ function writeMcpConfig() {
   fs.writeFileSync(MCP_CONFIG_FILE, JSON.stringify(config, null, 2));
 }
 
-function describeTool(name: string): string | null {
+export function describeOfficeTool(name: string): string | null {
   const tool = name.startsWith("mcp__siverse__") ? name.slice("mcp__siverse__".length) : name;
   switch (tool) {
     case "create_department":
@@ -215,7 +216,7 @@ export async function handleBossMessageClaudeCode(text: string, officeStatus: st
             reply.text += `${reply.text ? "\n\n" : ""}${block.text.trim()}`;
             changed();
           } else if (block.type === "tool_use") {
-            const line = describeTool(block.name);
+            const line = describeOfficeTool(block.name);
             if (line) {
               managerStatus.activity = shorten(line, 90);
               changed();

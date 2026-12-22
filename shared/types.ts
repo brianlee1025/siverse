@@ -3,10 +3,10 @@
 
 export type TaskStatus = "queued" | "working" | "done" | "failed" | "cancelled";
 
-// "office" items are run by Siverse's own agents through the Claude API. "claude-code" items
-// mirror what your own Claude Code sessions are doing, reported by Claude Code hooks; Siverse
-// never calls Claude for those.
-export type Source = "office" | "claude-code";
+// "office" items are the work of Siverse's own staff. "claude-code" and "codex" items mirror what your
+// own Claude Code sessions (reported by its hooks) or Codex chats (read from its logs) are doing;
+// Siverse never calls a model for those.
+export type Source = "office" | "claude-code" | "codex";
 
 export interface Department {
   id: string; // url-safe slug, also the department's folder name in the company drive
@@ -25,7 +25,20 @@ export interface Department {
   effort?: Effort;
   createdAt: number;
   source?: Source; // missing = "office"
-  projectPath?: string; // claude-code: the project folder the sessions run in
+  // claude-code and codex only:
+  projects?: { path: string; assigned: boolean }[]; // its project folders; assigned = the boss put it here
+  recentChats?: RecentChat[]; // the latest few, newest first
+  recentCount?: number; // all of its chats in the last two weeks
+}
+
+// A Claude Code or Codex chat from the last two weeks, as its log on this computer describes it.
+export interface RecentChat {
+  sessionId: string;
+  title: string;
+  lastPrompt?: string;
+  lastAt: number;
+  projectPath: string;
+  assigned: boolean; // the boss put this chat here; otherwise it goes with its project
 }
 
 // A permanent member of a department: they keep one desk, focus on their own area of the
@@ -66,7 +79,11 @@ export interface ManagerUsageView {
 // Who does the office's work. "api": Siverse's own agents on the Claude API, billed to an
 // API key. "claude-code": each worker (and the manager) is a run of the Claude Code CLI on this
 // computer, on the boss's own Claude plan.
-export type Engine = "api" | "claude-code";
+// "codex": the same with the Codex CLI, on the boss's ChatGPT plan.
+export type Engine = "api" | "claude-code" | "codex";
+
+// Whose chats the office shows and who its own staff are. The office is decorated to match.
+export type Assistant = "claude" | "codex";
 
 // When a recurring task comes round, in the server's local time.
 export type ScheduleCadence =
@@ -158,8 +175,9 @@ export interface Task {
   startedAt?: number;
   finishedAt?: number;
   source?: Source; // missing = "office"
-  kind?: "session" | "subagent"; // claude-code only
-  sessionId?: string; // claude-code only
+  kind?: "session" | "subagent"; // claude-code and codex only
+  sessionId?: string; // claude-code and codex only
+  projectPath?: string; // claude-code and codex only: the project folder the session runs in
   scheduleId?: string; // started by a recurring schedule
   engine?: Engine; // who ran it; missing = "api"
   costUsd?: number; // claude-code engine: what Claude Code reports the run would cost on the API
@@ -183,8 +201,11 @@ export interface SettingsView {
   apiKeyHint: string | null; // last 4 characters, never the key itself
   managerModel: string;
   workerModel: string;
-  engine: Engine;
+  engine: Engine; // who does the work: always "codex" while the assistant is Codex
+  assistant: Assistant;
   claudeCodeCli: { path: string | null; version: string | null }; // the Claude Code CLI on this computer
+  codexCli: { path: string | null; version: string | null }; // the Codex CLI on this computer
+  codexModels: { id: string; label: string }[]; // the models Codex offers this account; empty = unknown
   ready: boolean; // the chosen engine can run work right now
 }
 
@@ -194,10 +215,10 @@ export interface UsageWindow {
   resetsAt: number; // ms
 }
 
-// Your Claude plan, from the Claude Code CLI on this computer. Usage comes from Claude Code's own
+// The assistant's plan. Codex writes its limits in its chat logs. For Claude, usage comes from Claude Code's own
 // rate-limit reports on headless runs, so it is as fresh as the last run (updatedAt).
 export interface PlanView {
-  cli: boolean; // a Claude Code CLI was found
+  cli: boolean; // the assistant's CLI was found
   signedIn: boolean | null; // null = not checked yet
   plan: string | null; // e.g. "pro", "max", as Claude Code reports it; null for API-key logins
   fiveHour: UsageWindow | null; // null = unknown, or the window has reset since
@@ -209,16 +230,18 @@ export interface PlanView {
 
 export interface FeedItem {
   id: string;
-  role: "you" | "claude";
+  role: "you" | "assistant";
   project: string;
   text: string;
   at: number;
 }
 
-export interface ClaudeCodeView {
-  hooksInstalled: boolean; // Siverse hooks found in ~/.claude/settings.json
+export interface LiveView {
+  connected: boolean; // Claude Code: Siverse's hooks are in ~/.claude/settings.json; Codex: the boss connected it
+  found: boolean; // the assistant has been used on this computer
   lastEventAt: number | null;
-  feed: FeedItem[]; // your prompts and Claude's replies, newest last
+  feed: FeedItem[]; // your prompts and the assistant's replies, newest last
+  projectsNotShown: number; // projects with recent chats that have no department: the office shows the latest few
 }
 
 export interface Snapshot {
@@ -231,11 +254,16 @@ export interface Snapshot {
   chat: ChatMessage[];
   manager: { busy: boolean; activity: string | null; usage: ManagerUsageView };
   maxConcurrentWorkers: number;
-  claudeCode: ClaudeCodeView;
+  live: LiveView;
   plan: PlanView;
 }
 
-export type ServerMessage = { type: "snapshot"; data: Snapshot };
+type ItemsOf<K extends keyof Snapshot> = Snapshot[K] extends (infer T)[] ? T : never;
+/** What changed: new or changed items, and all ids in order if that changed. Sections that aren't lists come whole. */
+export type SnapshotUpdate = {
+  [K in keyof Snapshot]?: Snapshot[K] extends { id: string }[] ? { changed: ItemsOf<K>[]; ids?: string[] } : Snapshot[K];
+};
+export type ServerMessage = { type: "snapshot"; data: Snapshot } | { type: "update"; data: SnapshotUpdate };
 
 export const MODEL_OPTIONS = [
   { id: "claude-opus-5-5", label: "Claude Opus 5.5 (default for the manager)" },
@@ -266,4 +294,11 @@ export function describeCadence(cadence: ScheduleCadence): string {
   }
 }
 
-export const isClaudeCode = (item: { source?: Source }) => item.source === "claude-code";
+/** Mirrors a chat in Claude Code or Codex, rather than being the office's own. */
+export const isWatched = (item: { source?: Source }) => item.source === "claude-code" || item.source === "codex";
+
+export const ASSISTANT_NAME: Record<Assistant, string> = { claude: "Claude Code", codex: "Codex" };
+
+/** Whether a saved model belongs to this assistant: a department set to a Claude model uses the default while the office is on Codex. */
+export const modelFits = (model: string | null | undefined, assistant: Assistant) =>
+  Boolean(model) && model!.startsWith("claude-") === (assistant === "claude");

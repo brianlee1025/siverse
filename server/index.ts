@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
-import type { Department, ServerMessage } from "../shared/types";
+import type { Department } from "../shared/types";
 import { EFFORT_LEVELS, MAX_HEADCOUNT } from "../shared/types";
 import { forgetClaudeCli } from "./claudeCli";
 import {
@@ -17,9 +17,13 @@ import {
   startJob,
   updateCommand,
 } from "./commands";
-import { handleHookEvent, sweepClaudeCode } from "./claudeCode";
+import { handleHookEvent } from "./claudeCode";
+import { startCodexWatch, stopCodexWatch } from "./codex";
+import { forgetCodexCli } from "./codexCli";
+import { codexLogsDir, codexLogsExist, forgetCodexLimits } from "./codexLogs";
+import { forgetSessions, sweepSessions } from "./live";
 import { HOOK_PATH, install as installHooks, uninstall as uninstallHooks } from "./claudeCodeHooks";
-import { DIST_DIR, HOST, IS_PRODUCTION, PORT } from "./config";
+import { DEMO_MODE, DIST_DIR, HOST, IS_PRODUCTION, PORT } from "./config";
 import { DriveError, listDrive, readDriveFile } from "./drive";
 import { fireEmployee, hireEmployee, updateEmployee } from "./employees";
 import { handleBossMessage, loadManagerHistory, officeStatus, startNewDay } from "./manager";
@@ -43,12 +47,14 @@ import {
   startScheduleClock,
   updateSchedule,
 } from "./schedules";
+import { assignToDepartment, forgetRecentChats, loadAssignments, refreshRecentChats } from "./chatDepartments";
 import { loadManagerUsage } from "./managerUsage";
 import { checkUsageNow, refreshPlan, startPlanWatch } from "./planUsage";
 import { isLocalRequest, localOnly } from "./security";
-import { aiOfficeEnabled, loadSettings, updateSettings } from "./settings";
+import { aiOfficeEnabled, currentAssistant, loadSettings, updateSettings } from "./settings";
 import {
   changed,
+  connected,
   findDepartment,
   findEmployee,
   findTask,
@@ -59,11 +65,13 @@ import {
   snapshot,
   state,
 } from "./store";
+import { nextUpdate, wholeOffice } from "./updates";
 
 loadSettings();
 loadState();
 loadManagerHistory();
 loadManagerUsage();
+loadAssignments();
 
 const app = express();
 app.disable("x-powered-by");
@@ -86,6 +94,7 @@ const ChatBody = z.object({ text: z.string().trim().min(1).max(8000) });
 const SettingsBody = z.object({
   companyName: z.string().max(60).optional(),
   aiOffice: z.boolean().optional(),
+  assistant: z.enum(["claude", "codex"]).optional(),
   engine: z.enum(["api", "claude-code"]).optional(),
   apiKey: z.string().max(400).optional(),
   managerModel: z.string().max(80).optional(),
@@ -109,6 +118,9 @@ const DepartmentBody = DepartmentPatch.required({ name: true }).extend({
 });
 // "employee" is an employee's id or name. Leave it out (or empty) for whoever is free.
 const EmployeeRef = z.string().max(80);
+const AssignBody = z
+  .union([z.object({ project: z.string().min(1).max(1000) }), z.object({ sessionId: z.string().min(1).max(100) })])
+  .and(z.object({ department: z.string().max(100).nullable() }));
 const TaskBody = z.object({
   title: z.string().min(1).max(120),
   brief: z.string().min(1).max(8000),
@@ -196,8 +208,13 @@ app.get("/api/office/status", requireAiOffice, (_req, res) => {
 });
 
 app.put("/api/settings", (req, res) => {
-  updateSettings(SettingsBody.parse(req.body));
-  forgetClaudeCli(); // look for the Claude Code CLI again, e.g. after installing it
+  const before = currentAssistant();
+  const patch = SettingsBody.parse(req.body);
+  // Choosing Codex connects it: there is nothing to install, Siverse only reads its logs from then on.
+  updateSettings({ ...patch, ...(patch.assistant === "codex" && before !== "codex" ? { codexConnected: true } : {}) });
+  forgetClaudeCli(); // look for the CLIs again, e.g. after installing one
+  forgetCodexCli();
+  if (currentAssistant() !== before) switchAssistant();
   refreshPlan().catch(() => {});
   changed(); // push the new settings to every open browser
   schedule(); // A newly added key can start queued work.
@@ -210,23 +227,48 @@ app.post("/api/plan/check", (_req, res) => {
   res.status(202).json({ ok: true });
 });
 
-app.post("/api/claude-code/connect", (_req, res) => {
+app.post("/api/assistant/connect", (_req, res) => {
   let file: string;
-  try {
-    file = installHooks(PORT);
-  } catch (error) {
-    return void res.status(409).json({ error: error instanceof Error ? error.message : String(error) });
+  if (currentAssistant() === "codex") {
+    if (!codexLogsExist()) return void res.status(409).json({ error: "Codex hasn't been used on this computer yet. Start a chat in it first." });
+    updateSettings({ codexConnected: true });
+    file = codexLogsDir();
+  } else {
+    try {
+      file = installHooks(PORT);
+    } catch (error) {
+      return void res.status(409).json({ error: error instanceof Error ? error.message : String(error) });
+    }
   }
   forgetHooksCheck();
   changed();
+  watch();
   res.json({ ok: true, file });
 });
 
-app.post("/api/claude-code/disconnect", (_req, res) => {
-  const file = uninstallHooks();
+app.post("/api/assistant/disconnect", (_req, res) => {
+  if (currentAssistant() === "codex") {
+    updateSettings({ codexConnected: false });
+    stopCodexWatch();
+    forgetCodexLimits();
+    forgetSessions();
+  } else uninstallHooks();
   forgetHooksCheck();
-  changed();
-  res.json({ ok: true, file });
+  forgetRecentChats();
+  res.json({ ok: true });
+});
+
+// Reads the recent chats again. The departments arrive in the snapshot.
+app.post("/api/assistant/recent", async (_req, res) => {
+  // Codex's logs are only read once the boss connected it.
+  res.json({ chats: currentAssistant() === "codex" && !connected() ? 0 : await refreshRecentChats() });
+});
+
+// Moves a watched project or chat to a department (null: back to its own).
+app.post("/api/assistant/assign", (req, res) => {
+  const { department, ...what } = AssignBody.parse(req.body);
+  if (!assignToDepartment(what, department)) return void res.status(404).json({ error: "That isn't in the office any more." });
+  res.json({ ok: true });
 });
 
 app.post("/api/departments", requireAiOffice, (req, res) => {
@@ -435,22 +477,41 @@ server.on("upgrade", (req, socket, head) => {
     return;
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
-    sockets.add(ws);
     ws.on("close", () => sockets.delete(ws));
-    send(ws);
+    broadcast(); // so this one starts from what the others have
+    sockets.add(ws);
+    ws.send(wholeOffice());
   });
 });
 
-function send(ws: WebSocket) {
-  const message: ServerMessage = { type: "snapshot", data: snapshot() };
-  ws.send(JSON.stringify(message));
+function broadcast() {
+  const update = nextUpdate();
+  if (update) for (const ws of sockets) if (ws.readyState === ws.OPEN) ws.send(update);
 }
 
 onChange(() => {
-  for (const ws of sockets) if (ws.readyState === ws.OPEN) send(ws);
+  if (sockets.size) broadcast();
 });
 
-setInterval(sweepClaudeCode, 60_000).unref();
+setInterval(sweepSessions, 60_000).unref();
+
+/** Shows the boss's own chats. They are only read while Siverse is connected to the assistant. */
+function watch() {
+  if (DEMO_MODE || !connected()) return;
+  if (currentAssistant() === "codex") startCodexWatch();
+  refreshRecentChats().catch((error) => console.error("[recent chats]", error));
+}
+setInterval(watch, 10 * 60_000).unref();
+
+/** The office shows one assistant at a time: the other one's people and chats leave. */
+function switchAssistant() {
+  stopCodexWatch();
+  forgetSessions();
+  forgetHooksCheck();
+  loadAssignments();
+  forgetRecentChats();
+  watch();
+}
 
 server.on("error", (error: NodeJS.ErrnoException) => {
   if (error.code !== "EADDRINUSE") throw error;
@@ -465,6 +526,7 @@ server.listen(PORT, HOST, () => {
   schedule();
   startScheduleClock();
   startPlanWatch();
+  watch();
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

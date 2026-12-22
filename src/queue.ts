@@ -1,5 +1,5 @@
 import type { Snapshot, Task } from "../shared/types";
-import { isClaudeCode } from "../shared/types";
+import { isWatched } from "../shared/types";
 
 // Mirrors schedule() in server/office.ts:203-242. Keep it in step if the scheduler changes.
 // The scheduler doesn't wait for plan limits (tasks start and fail), so there's no reason for that here.
@@ -7,10 +7,10 @@ import { isClaudeCode } from "../shared/types";
 /** Why each queued office task hasn't started yet, by task id. The first reason that applies wins. */
 export function waitReasons(snapshot: Snapshot): Map<string, string> {
   const out = new Map<string, string>();
-  const queued = snapshot.tasks.filter((t) => t.status === "queued" && !isClaudeCode(t));
+  const queued = snapshot.tasks.filter((t) => t.status === "queued" && !isWatched(t));
   if (!queued.length) return out;
   const { settings, departments, employees, tasks } = snapshot;
-  const working = tasks.filter((t) => t.status === "working" && !isClaudeCode(t));
+  const working = tasks.filter((t) => t.status === "working" && !isWatched(t));
   // Named employees with work of their own in the queue: their free desks are kept for them.
   const waitingFor = new Set(queued.map((t) => t.employeeId).filter(Boolean));
 

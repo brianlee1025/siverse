@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { Snapshot } from "../shared/types";
-import { isClaudeCode } from "../shared/types";
+import { isWatched } from "../shared/types";
 import { OfficeScene } from "./scene/OfficeScene";
 import { LIGHT_PINS, useStore, type LightPin, type Toast as ToastItem } from "./store";
 import { ChatPanel } from "./ui/ChatPanel";
 import { minutesLeft, URGENT_MINUTES } from "./failures";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
+import { FloorStrip, LiftPanel } from "./ui/Floors";
 import { Modals } from "./ui/Modals";
 import { TaskBoard } from "./ui/TaskBoard";
 import { TaskDetail } from "./ui/TaskDetail";
@@ -28,9 +29,14 @@ export function App() {
   const showPlan = useStore((s) => s.showPlan);
   const [sceneKey, setSceneKey] = useState(0); // bumping it rebuilds the 3D office after a crash
 
-  // First visit with the office unable to run (no API key, or no Claude Code CLI): open Settings
+  // First visit with the office unable to run (no API key, or no Claude Code or Codex CLI): open Settings
   // once (per browser) so the boss knows what to do.
   const checkedKey = useRef(false);
+  // The page wears the same look as the office (styles.css, look.ts).
+  const assistant = snapshot?.settings.assistant;
+  useEffect(() => {
+    if (assistant) document.documentElement.dataset.assistant = assistant;
+  }, [assistant]);
   useEffect(() => {
     if (!snapshot || checkedKey.current) return;
     checkedKey.current = true;
@@ -48,7 +54,7 @@ export function App() {
   // Also ?phase=morning|day|evening|night (lighting, this visit only), ?view=outside (start zoomed out),
   // ?view=walk (start in walk mode; &at=<departmentId> starts in front of that team, &at=street on the sidewalk outside the door, &at=car in the first parked car), ?colliders (draw the walk-mode colliders) and ?fps (frame rate and
   // draw calls, bottom-right of the scene), ?plan (a 2D map of the generated city block, top-right) and
-  // ?seed=<number> (the city's seed for this visit; default: hashed from the company name inside PlanDebug,
+  // ?floor=<number> (which floor to start on, from 1), ?seed=<number> (the city's seed for this visit; default: hashed from the company name inside PlanDebug,
   // so the city code stays out of the main bundle).
   // Read once, on the first snapshot, then wiped from the address bar so a reload doesn't reopen them.
   const checkedLink = useRef(false);
@@ -65,8 +71,10 @@ export function App() {
     const fps = params.has("fps");
     const plan = params.has("plan");
     const seed = params.get("seed");
+    const floor = Number(params.get("floor"));
     const at = params.get("at"); // only with view=walk, so the early return doesn't need it
-    if (!open && !taskId && !phase && !view && !colliders && !fps && !plan && !seed) return;
+    if (!open && !taskId && !phase && !view && !colliders && !fps && !plan && !seed && !floor) return;
+    if (Number.isInteger(floor) && floor > 0) useStore.setState({ floor: floor - 1 }); // OfficeScene keeps it within the building
     if (colliders) useStore.setState({ showColliders: true });
     if (fps) useStore.setState({ showFps: true });
     if (plan) useStore.setState({ showPlan: true });
@@ -115,6 +123,8 @@ export function App() {
           </ErrorBoundary>
           <WelcomeBack />
           <WalkHud />
+          <FloorStrip snapshot={snapshot} />
+          <LiftPanel snapshot={snapshot} />
           {showPlan && (
             <Suspense fallback={null}>
               <PlanDebug departments={snapshot.departments} companyName={snapshot.settings.companyName} />
@@ -136,14 +146,14 @@ export function App() {
   );
 }
 
-/** With the AI office off, the office shows only what Claude Code is doing. */
+/** With the AI office off, the office shows only what Claude Code or Codex is doing. */
 function visibleSnapshot(snapshot: Snapshot): Snapshot {
   if (snapshot.settings.aiOffice) return snapshot;
   return {
     ...snapshot,
-    departments: snapshot.departments.filter(isClaudeCode),
+    departments: snapshot.departments.filter(isWatched),
     employees: [],
-    tasks: snapshot.tasks.filter(isClaudeCode),
+    tasks: snapshot.tasks.filter(isWatched),
   };
 }
 
@@ -196,7 +206,7 @@ const TOAST_MS = 4500;
  */
 function StickyLeft() {
   const soonest = useStore((s) =>
-    Math.min(...(s.snapshot?.tasks ?? []).filter((t) => t.approval && !isClaudeCode(t)).map((t) => t.approval!.requestedAt)),
+    Math.min(...(s.snapshot?.tasks ?? []).filter((t) => t.approval && !isWatched(t)).map((t) => t.approval!.requestedAt)),
   );
   const [now, setNow] = useState(Date.now);
   useEffect(() => {

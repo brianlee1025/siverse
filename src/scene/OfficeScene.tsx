@@ -1,21 +1,14 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, Fragment, type CSSProperties } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Html, OrbitControls } from "@react-three/drei";
+import { OrbitControls } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
-import {
-  CanvasTexture,
-  Color,
-  RepeatWrapping,
-  Shape,
-  ShapeGeometry,
-  SRGBColorSpace,
-  type DirectionalLight,
-  type Vector3,
-} from "three";
-import type { Department, Snapshot, Task } from "../../shared/types";
+import { ACESFilmicToneMapping, Color, Shape, ShapeGeometry, SRGBColorSpace, type DirectionalLight, type Vector3 } from "three";
+import { ASSISTANT_NAME, isWatched, type Assistant, type Department, type Snapshot, type Task } from "../../shared/types";
 import {
   BUBBLE_Z,
-  buildLayout,
+  CAMERA_FOV,
+  buildOffice,
+  DOOR_HALF,
   FRAMING_DIR,
   framing,
   SIGN_Z,
@@ -26,16 +19,22 @@ import {
   type Zone,
 } from "../layout";
 import { inkFor } from "../colors";
+import { air, currentLook, pick, setLook } from "../look";
 import { NEEDS_YOU_WINDOW_MS } from "../failures";
 import { useStore } from "../store";
+import type { Builder } from "./builder";
+import Label from "./Label";
+import { AccentLights, Dust, Effects, Surroundings } from "./Atmosphere";
 import {
   Bookshelf,
+  BossDesk,
   Chair,
   CoffeeCorner,
   Desk,
   DoorFrame,
   GlassPartition,
   InTray,
+  MeetingTable,
   Plant,
   Planter,
   WallArt,
@@ -43,6 +42,10 @@ import {
   WaterCooler,
   Window,
 } from "./Furniture";
+import { Lift } from "./Lift";
+import { Batches } from "./Batches";
+import { ModelMesh, useModel } from "./ModelMesh";
+import { pbrMaterial } from "./pbr";
 import { Person, type Motion } from "./Person";
 import { StaffMember, Worker } from "./Worker";
 import { Exterior } from "../world/Exterior";
@@ -53,7 +56,6 @@ const WalkControls = lazy(() => import("../world/WalkControls"));
 const FpsDebug = lazy(() => import("../world/FpsDebug"));
 
 const LEAVING_WINDOW_MS = 18_000; // finished workers stay on screen this long to walk out (to the sidewalk)
-const CAMERA_FOV = 35;
 const LABEL_DISTANCE_FACTOR = 14; // the distanceFactor of the people's bubbles
 
 // ---- Time of day: one warm "sun" plus a sky fill, tinted by the boss's local clock ----
@@ -73,33 +75,33 @@ interface PhaseLook {
 const PHASES: Record<Phase, PhaseLook> = {
   morning: {
     sun: "#ffe0b5",
-    sunIntensity: 1.5,
+    sunIntensity: 1.85,
     sunPosition: [-10, 16, 12],
-    sky: "#fff4e4",
-    ground: "#cdb9a0",
-    fill: 1.0,
+    sky: "#dce9ff",
+    ground: "#cdb08c",
+    fill: 0.55,
     glass: "#d6ecf7",
     glassGlow: 0.4,
     backdrop: "radial-gradient(ellipse at 50% 38%, #fbf4ea 0%, #efe5d7 55%, #e3d6c4 100%)",
   },
   day: {
     sun: "#fff0d9",
-    sunIntensity: 1.7,
+    sunIntensity: 1.95,
     sunPosition: [12, 22, 10],
-    sky: "#fdf6ec",
-    ground: "#c9b8a0",
-    fill: 1.05,
+    sky: "#d9e8ff",
+    ground: "#c9b08c",
+    fill: 0.6,
     glass: "#bfe0f5",
     glassGlow: 0.35,
     backdrop: "radial-gradient(ellipse at 50% 38%, #f9f3e9 0%, #ede3d4 55%, #e0d2bf 100%)",
   },
   evening: {
     sun: "#ffb36b",
-    sunIntensity: 1.35,
+    sunIntensity: 1.75,
     sunPosition: [20, 11, 8],
-    sky: "#ffe7cf",
-    ground: "#b39a86",
-    fill: 0.9,
+    sky: "#c9cdf2",
+    ground: "#b38f6e",
+    fill: 0.55,
     glass: "#f6b98a",
     glassGlow: 0.55,
     backdrop: "radial-gradient(ellipse at 50% 38%, #f8e8d8 0%, #ecd3bd 55%, #dcbfa6 100%)",
@@ -107,12 +109,12 @@ const PHASES: Record<Phase, PhaseLook> = {
   night: {
     // Dark outside, lamps on inside: a cool moon and a warm indoor fill.
     sun: "#9fb3ea",
-    sunIntensity: 0.55,
+    sunIntensity: 0.6,
     sunPosition: [8, 20, 6],
-    sky: "#ffe9cc",
-    ground: "#6f6070",
-    fill: 0.95,
-    glass: "#2f4675",
+    sky: "#c3cdf5",
+    ground: "#8a6f5c",
+    fill: 0.6,
+    glass: "#2c3a59",
     glassGlow: 0.6,
     backdrop: "radial-gradient(ellipse at 50% 38%, #ece6e3 0%, #d8cfd2 55%, #c4bac2 100%)",
   },
@@ -124,7 +126,7 @@ const phaseAt = (hour: number): Phase =>
  * The current day phase, re-checked every 5 minutes (a re-render only when the phase changes).
  * The boss can pin one phase in Settings (this browser only) or for one visit with `?phase=day`.
  */
-function useDayPhase(): Phase {
+export function useDayPhase(): Phase {
   const [phase, setPhase] = useState(() => phaseAt(new Date().getHours()));
   const pin = useStore((s) => s.lightPin);
   useEffect(() => {
@@ -138,13 +140,34 @@ export function OfficeScene({ snapshot }: { snapshot: Snapshot }) {
   // Snapshots arrive many times a second; only rebuild the floor plan when it actually changes,
   // otherwise every worker would be re-placed on each update.
   const floorPlanKey = snapshot.departments.map((d) => `${d.id}:${d.headcount}`).join("|");
-  const layout = useMemo(() => buildLayout(snapshot.departments), [floorPlanKey]);
+  const floors = useMemo(() => buildOffice(snapshot.departments), [floorPlanKey]);
+  // Only one floor is drawn at a time, always at ground level: the building outside is what grows.
+  const picked = useStore((s) => s.floor);
+  const layout = floors[Math.min(picked, floors.length - 1)];
+  useEffect(() => {
+    if (picked >= floors.length) useStore.setState({ floor: floors.length - 1 });
+  }, [picked, floors]);
   const [contextLost, setContextLost] = useState(false);
   const phase = useDayPhase();
+  const { assistant } = snapshot.settings;
+  setLook(assistant);
   const look = PHASES[phase];
   const showColliders = useStore((s) => s.showColliders);
   const showFps = useStore((s) => s.showFps);
   const walking = useStore((s) => s.viewMode === "walk");
+  // Opening a task or a department shows the floor it's on (not on foot: there you take the lift).
+  const wanted = useStore((s) => {
+    if (s.selectedTaskId) return s.snapshot?.tasks.find((t) => t.id === s.selectedTaskId)?.departmentId ?? null;
+    return s.modal?.type === "department" ? s.modal.departmentId : null;
+  });
+  useEffect(() => {
+    if (!wanted || walking) return;
+    const floor = floors.findIndex((f) => f.departments.has(wanted));
+    if (floor >= 0) useStore.setState({ floor });
+    // Only when the choice changes: afterwards the boss is free to look at another floor.
+  }, [wanted]);
+  // Seen from outside, the roof hides the room: don't draw it (people stay, they walk out to the sidewalk).
+  const roofed = useStore((s) => s.cityView) && !walking;
   // Which zones have someone working, as a sorted string (unchanged snapshots give the same value, so
   // Exterior's memo holds). The façade lights those teams' windows at night.
   const busy = [...new Set(snapshot.tasks.filter((t) => t.status === "working").map((t) => t.departmentId))]
@@ -157,9 +180,10 @@ export function OfficeScene({ snapshot }: { snapshot: Snapshot }) {
   // The "＋ New department" label only shows when its row is framed by the camera (or the office is empty).
   const showPlaceholderLabel = useMemo(() => {
     const row = layout.placeholder?.center[1];
+    if (layout.floors > 1) return true;
     return (
       !layout.departments.size ||
-      [layout.boss, ...[...layout.departments.values()].map((d) => d.zone)].some((z) => z.center[1] === row)
+      [layout.boss, ...[...layout.departments.values()].map((d) => d.zone)].some((z) => z?.center[1] === row)
     );
   }, [layout]);
 
@@ -179,10 +203,10 @@ export function OfficeScene({ snapshot }: { snapshot: Snapshot }) {
   return (
     <Canvas
       className="scene-canvas"
-      style={{ background: look.backdrop }}
-      shadows
+      style={{ background: look.backdrop.replace(/#\w{6}/g, air) }}
+      shadows="percentage" // three's soft shadow map (PCFSoftShadowMap is gone since r182)
       dpr={[1, 2]}
-      gl={{ alpha: true }}
+      gl={{ alpha: false, antialias: true, powerPreference: "high-performance", toneMapping: ACESFilmicToneMapping, toneMappingExposure: 1.05, outputColorSpace: SRGBColorSpace }}
       camera={{ fov: CAMERA_FOV, near: 0.5, far: 300 }}
       onCreated={({ gl }) =>
         gl.domElement.addEventListener("webglcontextlost", (e) => {
@@ -193,44 +217,54 @@ export function OfficeScene({ snapshot }: { snapshot: Snapshot }) {
       // A click on the floor or walls (not a drag) closes the task card.
       onPointerMissed={() => useStore.getState().selectTask(null)}
     >
-      {/* No clear colour: the warm gradient behind the transparent canvas shows through. */}
-      <hemisphereLight args={[look.sky, look.ground, look.fill]} />
+      <Fragment key={assistant}>
+      <Surroundings phase={phase} />
+      <AccentLights layout={layout} phase={phase} />
+      <Dust layout={layout} phase={phase} />
+      <Effects />
+      <hemisphereLight args={[look.sky, air(look.ground), look.fill]} />
       <Sun layout={layout} look={look} />
       {walking ? (
         <Suspense fallback={null}>
-          <WalkControls layout={layout} name={snapshot.settings.companyName} />
+          <WalkControls layout={layout} floors={floors} name={snapshot.settings.companyName} />
         </Suspense>
       ) : (
         <CameraRig layout={layout} />
       )}
-      <Room layout={layout} look={look} />
-      <Exterior layout={layout} name={snapshot.settings.companyName} walking={walking} phase={phase} innerGlass={look.glass} busy={busy} asking={asking} askId={askId} />
-      <BossOffice
-        zone={layout.boss}
-        walking={walking}
-        showManager={snapshot.settings.aiOffice}
-        busy={snapshot.manager.busy}
-        activity={snapshot.manager.activity}
-        asking={asking}
-        firstAskingId={askId}
-      />
-      {snapshot.departments.map((department) => (
-        <DepartmentZone key={department.id} department={department} layout={layout} tasks={snapshot.tasks} />
-      ))}
-      {layout.placeholder &&
-        (snapshot.settings.aiOffice ? (
-          <PlaceholderZone
-            zone={layout.placeholder}
-            empty={!snapshot.departments.length}
-            showLabel={showPlaceholderLabel}
+      <Exterior floors={floors} name={snapshot.settings.companyName} walking={walking} phase={phase} innerGlass={look.glass} busy={busy} asking={asking} askId={askId} />
+      <group visible={!roofed}>
+        <Batches />
+        <Room layout={layout} look={look} walking={walking} />
+        {layout.boss && (
+          <BossOffice
+            zone={layout.boss}
+            walking={walking}
+            showManager={snapshot.settings.aiOffice}
+            busy={snapshot.manager.busy}
+            activity={snapshot.manager.activity}
+            asking={asking}
+            firstAskingId={askId}
           />
-        ) : (
-          <ClaudeCodePlaceholder
-            zone={layout.placeholder}
-            connected={snapshot.claudeCode.hooksInstalled || snapshot.claudeCode.lastEventAt !== null}
-          />
+        )}
+        {snapshot.departments.map((department) => (
+          <DepartmentZone key={department.id} department={department} layout={layout} tasks={snapshot.tasks} />
         ))}
-      <Workers snapshot={snapshot} layout={layout} />
+        {layout.placeholder &&
+          (snapshot.settings.aiOffice ? (
+            <PlaceholderZone
+              zone={layout.placeholder}
+              empty={!snapshot.departments.length}
+              showLabel={showPlaceholderLabel}
+            />
+          ) : (
+            <WatchedPlaceholder
+              zone={layout.placeholder}
+              name={ASSISTANT_NAME[assistant]}
+              connected={snapshot.live.connected || snapshot.live.lastEventAt !== null}
+            />
+          ))}
+      </group>
+      <Workers key={layout.floor} snapshot={snapshot} layout={layout} />
       {showColliders && (
         <Suspense fallback={null}>
           <ColliderDebug layout={layout} />
@@ -241,6 +275,7 @@ export function OfficeScene({ snapshot }: { snapshot: Snapshot }) {
           <FpsDebug />
         </Suspense>
       )}
+      </Fragment>
     </Canvas>
   );
 }
@@ -248,7 +283,13 @@ export function OfficeScene({ snapshot }: { snapshot: Snapshot }) {
 /** The orbit view the boss left for walk mode, keyed on the framing, so V comes back to the same angle. */
 let lastOrbit: { key: string; position: Vector3; target: Vector3 } | null = null;
 
-/** Frames the occupied part of the office whenever its footprint changes, then leaves the camera to the user. */
+const MAX_DISTANCE = 420; // high enough to look over the towers
+const ROAM = 650; // how far from the office the view can move, in metres: about the drawn city
+
+/**
+ * Frames the occupied part of the office whenever its footprint changes, then leaves the camera to the user.
+ * While the boss is looking at the city it never moves by itself: "Back to the office" (WalkHud) brings it back.
+ */
 function CameraRig({ layout }: { layout: OfficeLayout }) {
   const camera = useThree((s) => s.camera);
   const aspect = useThree((s) => s.size.width / Math.max(1, s.size.height));
@@ -264,12 +305,16 @@ function CameraRig({ layout }: { layout: OfficeLayout }) {
   // Narrow viewports (phones, a squeezed middle column) need the camera further back.
   const { distance, fit: roundedFit } = framing(layout, aspect);
   const key = `${centerX}|${centerZ}|${distance}`;
+  const homeTick = useStore((s) => s.homeTick);
+  const framedTick = useRef<number | null>(null); // the homeTick last framed for; null = not framed yet
 
   useEffect(() => {
     // Coming back from walk mode, the first render still sees the walk camera (drei puts the office camera
     // back in a layout effect a moment later). Wait for that; this effect runs again with it.
     if (camera.userData.walk) return;
     const target = controls.current?.target;
+    if (framedTick.current === homeTick && useStore.getState().cityView) return;
+    framedTick.current = homeTick;
     if (lastOrbit?.key === key) {
       // Back from walk mode with the same floor plan: the boss's own angle, not the default framing.
       camera.position.copy(lastOrbit.position);
@@ -287,7 +332,7 @@ function CameraRig({ layout }: { layout: OfficeLayout }) {
       useStore.setState({ startOutside: false });
     }
     controls.current?.update();
-  }, [camera, distance, centerX, centerZ, key]);
+  }, [camera, distance, centerX, centerZ, key, homeTick]);
 
   // Walk mode unmounts this rig: remember the angle to come back to.
   useEffect(
@@ -304,6 +349,17 @@ function CameraRig({ layout }: { layout: OfficeLayout }) {
   useFrame(() => {
     const target = controls.current?.target;
     if (!target) return;
+    // Keep the city in reach: past its edge, view and camera stop together.
+    const away = Math.hypot(target.x - centerX, target.z - centerZ);
+    if (away > ROAM) {
+      const back = 1 - ROAM / away;
+      const dx = (target.x - centerX) * back;
+      const dz = (target.z - centerZ) * back;
+      target.x -= dx;
+      target.z -= dz;
+      camera.position.x -= dx;
+      camera.position.z -= dz;
+    }
     const d = camera.position.distanceTo(target);
     const scale = LABEL_DISTANCE_FACTOR / (2 * Math.tan((CAMERA_FOV * Math.PI) / 360) * d);
     const next = Math.min(1.6, Math.max(1, 0.9 / scale));
@@ -319,9 +375,11 @@ function CameraRig({ layout }: { layout: OfficeLayout }) {
       makeDefault
       enableDamping
       minDistance={6}
-      // City round: zooming out can go about twice as far as before (≈ 190 m), so the city round the building
-      // shows. The default framing (office view) is unchanged.
-      maxDistance={(roomSize * 2.5 + 10) * roundedFit * 2.2}
+      // Like a map: the wheel zooms where the mouse points and a right-drag slides along the ground, so zooming
+      // out isn't tied to the office. The default framing (office view) is unchanged.
+      zoomToCursor
+      screenSpacePanning={false}
+      maxDistance={Math.max(MAX_DISTANCE, (roomSize * 2.5 + 10) * roundedFit * 2.2)}
       maxPolarAngle={Math.PI / 2.25}
     />
   );
@@ -350,113 +408,101 @@ function Sun({ layout, look }: { layout: OfficeLayout; look: PhaseLook }) {
       intensity={look.sunIntensity}
       castShadow
       shadow-mapSize={[2048, 2048]}
-      shadow-bias={-0.0004}
-      shadow-normalBias={0.02}
+      shadow-bias={-0.0003}
+      shadow-normalBias={0.025}
+      shadow-radius={3}
     />
   );
 }
 
-/** Light oak planks, drawn once into a small canvas (no image files). One tile covers 4 × 4 m. */
-let plankTexture: CanvasTexture | null = null;
-function floorTexture(): CanvasTexture {
-  if (plankTexture) return plankTexture;
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const g = canvas.getContext("2d")!;
-  const rows = 8; // 0.5 m planks
-  const h = size / rows;
-  const tones = ["#e2cba8", "#dcc39f", "#e6d0ae", "#d8bf9a", "#e0c8a4"];
-  for (let r = 0; r < rows; r++) {
-    // Staggered joints: each row's planks start at a different offset.
-    const offset = ((r * 97) % 5) * (size / 5) * 0.6;
-    for (let k = -1; k < 3; k++) {
-      const x = offset + k * (size / 2);
-      g.fillStyle = tones[(r * 3 + k + 5) % tones.length];
-      g.fillRect(x, r * h, size / 2, h);
-      g.fillStyle = "rgba(120, 88, 56, 0.35)";
-      g.fillRect(x, r * h, 1.5, h); // end joint
-    }
-    g.fillStyle = "rgba(120, 88, 56, 0.4)";
-    g.fillRect(0, r * h, size, 1.5); // long seam
-    g.fillStyle = "rgba(255, 255, 255, 0.08)";
-    g.fillRect(0, r * h + 2, size, 2); // soft highlight
-  }
-  const tex = new CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = RepeatWrapping;
-  tex.colorSpace = SRGBColorSpace;
-  tex.anisotropy = 4;
-  plankTexture = tex;
-  return tex;
-}
-
 const WAINSCOT_H = 0.95;
 
-/** A wall's lower panel, rail and skirting, along x, in front of the wall face at z = 0. */
+/** The same wall in Codex's office: ash slats on slate, a plain skirting and a slim rail. */
+function slats(b: Builder, length: number) {
+  b.box("paint", "#2b3138", [length, WAINSCOT_H, 0.02], [0, WAINSCOT_H / 2, 0.01], { r: 0 });
+  const n = Math.max(1, Math.round(length / 0.11));
+  const w = length / n;
+  for (let i = 0; i < n; i++) b.box("wood", "#d3a674", [w - 0.05, WAINSCOT_H - 0.1, 0.022], [-length / 2 + w * (i + 0.5), WAINSCOT_H / 2 + 0.04, 0.03], { r: 0 });
+  b.box("paint", "#23282e", [length, 0.09, 0.05], [0, 0.045, 0.025], { r: 0.006 });
+  b.box("metal", "#8d959c", [length, 0.03, 0.05], [0, WAINSCOT_H, 0.028], { r: 0.006 });
+  b.box("paint", "#23282e", [length, 0.05, 0.04], [0, WALL_H - 0.03, 0.02], { r: 0.006 });
+}
+
+/** A wall's lower half along x, in front of the wall face at z = 0: framed panels, a moulded rail, skirting, sockets. */
 function WallTrim({ length }: { length: number }) {
+  const trim = useModel(
+    (b) => {
+      if (currentLook() === "codex") return slats(b, length);
+      const cream = "#efe4d2";
+      b.box("paint", "#e3d2b8", [length, WAINSCOT_H, 0.02], [0, WAINSCOT_H / 2, 0.01], { r: 0.002 });
+      const n = Math.max(1, Math.round(length / 0.9));
+      const w = length / n;
+      for (let i = 0; i < n; i++) {
+        const x = -length / 2 + w * (i + 0.5);
+        b.box("paint", cream, [w - 0.16, 0.56, 0.012], [x, 0.53, 0.024], { r: 0.006 });
+        b.box("paint", "#e8dac3", [w - 0.26, 0.46, 0.012], [x, 0.53, 0.031], { r: 0.006 });
+        if (i % 4 === 1) {
+          b.box("plastic", "#fbfaf6", [0.13, 0.08, 0.01], [x, 0.27, 0.042], { r: 0.004 });
+          for (const s of [-1, 1]) b.box("plastic", "#3a3d42", [0.028, 0.034, 0.004], [x + s * 0.03, 0.27, 0.046], { r: 0.002 });
+        }
+      }
+      b.box("paint", "#fbf8f2", [length, 0.045, 0.06], [0, WAINSCOT_H, 0.03], { r: 0.012 });
+      b.box("paint", "#fbf8f2", [length, 0.02, 0.04], [0, WAINSCOT_H - 0.035, 0.022], { r: 0.006 });
+      b.box("wood", "#8f6a47", [length, 0.12, 0.035], [0, 0.06, 0.018], { r: 0.008 });
+      b.box("wood", "#7d5a3b", [length, 0.03, 0.05], [0, 0.015, 0.025], { r: 0.01 });
+      // A picture rail and a stepped cornice under the wall's top.
+      b.box("paint", "#fbf8f2", [length, 0.03, 0.03], [0, WALL_H - 0.34, 0.015], { r: 0.008 });
+      b.box("paint", "#fbf8f2", [length, 0.07, 0.05], [0, WALL_H - 0.04, 0.025], { r: 0.014 });
+      b.box("paint", "#fbf8f2", [length, 0.05, 0.03], [0, WALL_H - 0.1, 0.015], { r: 0.01 });
+    },
+    [length],
+    0.9,
+  );
   return (
-    <group>
-      <mesh position={[0, WAINSCOT_H / 2, 0.02]} receiveShadow>
-        <boxGeometry args={[length, WAINSCOT_H, 0.04]} />
-        <meshStandardMaterial color="#dcc7aa" />
-      </mesh>
-      <mesh position={[0, WAINSCOT_H, 0.035]}>
-        <boxGeometry args={[length, 0.05, 0.07]} />
-        <meshStandardMaterial color="#fbf8f2" />
-      </mesh>
-      <mesh position={[0, 0.06, 0.045]}>
-        <boxGeometry args={[length, 0.12, 0.05]} />
-        <meshStandardMaterial color="#8f6a47" />
-      </mesh>
-    </group>
+    <>
+      <ModelMesh model={trim} cast={false} />
+      {currentLook() === "codex" && (
+        // A line of light under the wall's top.
+        <mesh position={[0, WALL_H - 0.075, 0.03]}>
+          <boxGeometry args={[length, 0.022, 0.022]} />
+          <meshStandardMaterial color="#c9fff4" emissive="#2fe0c4" emissiveIntensity={2.4} />
+        </mesh>
+      )}
+    </>
   );
 }
 
-function Room({ layout, look }: { layout: OfficeLayout; look: PhaseLook }) {
+function Room({ layout, look, walking }: { layout: OfficeLayout; look: PhaseLook; walking: boolean }) {
   const { minX, maxX, minZ, maxZ } = layout.bounds;
   const width = maxX - minX;
   const depth = maxZ - minZ;
   const cx = (minX + maxX) / 2;
   const cz = (minZ + maxZ) / 2;
-  const floorMap = useMemo(() => {
-    const tex = floorTexture().clone(); // same canvas; own repeat per floor size
-    tex.repeat.set(width / 4, depth / 4);
-    tex.needsUpdate = true;
-    return tex;
-  }, [width, depth]);
-  useEffect(() => () => floorMap.dispose(), [floorMap]);
+  const shell = useModel(
+    (b) => {
+      b.plane("planks", "#ffffff", width, depth, [cx, 0, cz], { rot: [-Math.PI / 2, 0, 0] });
+      // The slab the room stands on: screed over a timber edge.
+      b.box("concrete", "#a99a86", [width + 0.26, 0.2, depth + 0.26], [cx, -0.22, cz], { r: 0.01 });
+      b.box("wood", "#9c7750", [width + 0.3, 0.11, depth + 0.3], [cx, -0.062, cz], { r: 0.012 });
+      // Back and left walls only, so the camera can see in, like a dollhouse; capped, so they read as solid.
+      b.box("plaster", "#f6efe4", [width + 0.2, WALL_H, 0.2], [cx, WALL_H / 2, minZ - 0.1], { r: 0.004 });
+      b.box("plaster", "#f1e9dc", [0.2, WALL_H, depth + 0.2], [minX - 0.1, WALL_H / 2, cz], { r: 0.004 });
+      b.box("wood", "#8f6a47", [width + 0.26, 0.045, 0.26], [cx, WALL_H + 0.022, minZ - 0.1], { r: 0.01 });
+      b.box("wood", "#8f6a47", [0.26, 0.045, depth + 0.26], [minX - 0.1, WALL_H + 0.022, cz], { r: 0.01 });
+      // Where the floor meets the walls it's a little darker.
+      b.plane("contact", "#000000", width * 1.5, 0.9, [cx, 0.004, minZ], { rot: [-Math.PI / 2, 0, 0] });
+      b.plane("contact", "#000000", 0.9, depth * 1.5, [minX, 0.004, cz], { rot: [-Math.PI / 2, 0, 0] });
+    },
+    [width, depth, cx, cz, minX, minZ],
+    1,
+  );
 
   // Coffee corner, wall slots and side windows come from the layout (colliders read them too).
   const { kitchenX, wallSlots: slots, sideWindows } = layout;
 
   return (
     <group>
-      <mesh position={[cx, 0, cz]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[width, depth]} />
-        <meshStandardMaterial map={floorMap} roughness={0.85} />
-      </mesh>
-      <mesh position={[cx, -0.17, cz]}>
-        <boxGeometry args={[width + 0.3, 0.3, depth + 0.3]} />
-        <meshStandardMaterial color="#a88d6e" />
-      </mesh>
-      {/* Back and left walls only, so the camera can see in, like a dollhouse. */}
-      <mesh position={[cx, WALL_H / 2, minZ - 0.1]} receiveShadow castShadow>
-        <boxGeometry args={[width + 0.2, WALL_H, 0.2]} />
-        <meshStandardMaterial color="#f6efe4" />
-      </mesh>
-      <mesh position={[minX - 0.1, WALL_H / 2, cz]} receiveShadow castShadow>
-        <boxGeometry args={[0.2, WALL_H, depth + 0.2]} />
-        <meshStandardMaterial color="#f1e9dc" />
-      </mesh>
-      {/* Wall tops, so the cut walls read as solid. */}
-      <mesh position={[cx, WALL_H + 0.02, minZ - 0.1]}>
-        <boxGeometry args={[width + 0.24, 0.04, 0.24]} />
-        <meshStandardMaterial color="#8f6a47" />
-      </mesh>
-      <mesh position={[minX - 0.1, WALL_H + 0.02, cz]}>
-        <boxGeometry args={[0.24, 0.04, depth + 0.24]} />
-        <meshStandardMaterial color="#8f6a47" />
-      </mesh>
+      <ModelMesh model={shell} />
       <group position={[cx, 0, minZ]}>
         <WallTrim length={width} />
       </group>
@@ -497,20 +543,42 @@ function Room({ layout, look }: { layout: OfficeLayout; look: PhaseLook }) {
       <group position={[minX + 0.8, 0, minZ + 0.8]}>
         <Plant scale={1.2} />
       </group>
-      <group position={[maxX - 0.8, 0, minZ + 0.8]}>
-        <Plant />
-      </group>
+      {layout.lift ? (
+        <Lift spot={layout.lift} floor={layout.floor} floors={layout.floors} />
+      ) : (
+        <group position={[maxX - 0.8, 0, minZ + 0.8]}>
+          <Plant />
+        </group>
+      )}
+      {layout.meeting && (
+        <group position={[layout.meeting.center[0], 0, layout.meeting.center[1]]}>
+          <MeetingTable />
+        </group>
+      )}
       <group position={[minX + 0.8, 0, maxZ - 0.8]}>
         <Plant scale={0.9} />
       </group>
-      <group position={[layout.door[0], 0, maxZ - 0.05]}>
-        <DoorFrame />
-      </group>
+      {layout.floor === 0 ? (
+        <group position={[layout.door[0], 0, maxZ - 0.05]}>
+          <DoorFrame />
+        </group>
+      ) : (
+        // Upstairs, the front wall (Exterior's, there on foot) has no door in it.
+        walking && (
+          <DoorwayWall x={layout.door[0]} z={maxZ + 0.1} />
+        )
+      )}
       <group position={[layout.cooler[0], 0, layout.cooler[1]]}>
         <WaterCooler />
       </group>
     </group>
   );
+}
+
+/** The wall where the street door is on the ground floor, in the plaster of the wall round it (Exterior's shell). */
+function DoorwayWall({ x, z }: { x: number; z: number }) {
+  const wall = useModel((b) => b.box("plaster", "#f1e9dc", [DOOR_HALF * 2, WALL_H, 0.196], [x, WALL_H / 2, z], { r: 0, level: true }), [x, z], 1);
+  return <ModelMesh model={wall} cast={false} />;
 }
 
 /** A rounded rectangle in the XY plane, cached per size (rugs of the same size share one geometry). */
@@ -538,8 +606,8 @@ function roundedRect(w: number, h: number, r: number): ShapeGeometry {
 }
 
 const RUG_BORDER = 0.28;
-const FLOOR_TONE = new Color("#d9c09c");
-const CREAM = new Color("#fbf6ee");
+const FLOOR_TONE: Record<Assistant, Color> = { claude: new Color("#d9c09c"), codex: new Color("#aab3bb") };
+const PALE: Record<Assistant, Color> = { claude: new Color("#fbf6ee"), codex: new Color("#eef3f6") };
 
 /**
  * A zone's rug: a rounded border in the zone's colour around a lighter field of the same hue, both
@@ -548,13 +616,29 @@ const CREAM = new Color("#fbf6ee");
 function Rug({ zone, color, ghost, onClick }: { zone: Zone; color: string; ghost?: boolean; onClick?: () => void }) {
   const [border, field] = useMemo(() => {
     const base = new Color(color);
-    // A pale department colour (lightness > 0.8) would melt into cream: mix less, and darken the border more.
+    // A pale department colour (lightness > 0.8) would melt into the field: mix less, and darken the border more.
     const pale = base.getHSL({ h: 0, s: 0, l: 0 }).l > 0.8;
     return [
-      `#${base.clone().lerp(FLOOR_TONE, pale ? 0.25 : 0.15).getHexString()}`,
-      `#${base.clone().lerp(CREAM, pale ? 0.4 : 0.68).getHexString()}`,
+      `#${base.clone().lerp(FLOOR_TONE[currentLook()], pale ? 0.25 : 0.15).getHexString()}`,
+      `#${base.clone().lerp(PALE[currentLook()], pale ? 0.4 : 0.68).getHexString()}`,
     ];
   }, [color]);
+  const [borderMat, fieldMat] = useMemo(() => {
+    const mats = [pbrMaterial("carpet", ghost ? air("#cbbfa9") : border), pbrMaterial("carpet", ghost ? air("#fbf8f2") : field)];
+    if (ghost)
+      mats.forEach((m, i) => {
+        m.transparent = true;
+        m.opacity = i ? 0.55 : 0.5;
+      });
+    return mats;
+  }, [border, field, ghost]);
+  useEffect(
+    () => () => {
+      borderMat.dispose();
+      fieldMat.dispose();
+    },
+    [borderMat, fieldMat],
+  );
   const handlers = onClick
     ? {
         onClick: (e: { stopPropagation: () => void }) => {
@@ -567,17 +651,14 @@ function Rug({ zone, color, ghost, onClick }: { zone: Zone; color: string; ghost
     : {};
   return (
     <group position={[zone.center[0], 0, zone.center[1]]} rotation={[-Math.PI / 2, 0, 0]}>
-      <mesh position={[0, 0, 0.01]} geometry={roundedRect(ZONE_W, ZONE_D, 0.6)} receiveShadow {...handlers}>
-        <meshStandardMaterial color={ghost ? "#cbbfa9" : border} transparent={ghost} opacity={ghost ? 0.5 : 1} />
-      </mesh>
+      <mesh position={[0, 0, 0.01]} geometry={roundedRect(ZONE_W, ZONE_D, 0.6)} material={borderMat} receiveShadow {...handlers} />
       <mesh
         position={[0, 0, 0.016]}
         geometry={roundedRect(ZONE_W - RUG_BORDER * 2, ZONE_D - RUG_BORDER * 2, 0.4)}
+        material={fieldMat}
         receiveShadow
         {...handlers}
-      >
-        <meshStandardMaterial color={ghost ? "#fbf8f2" : field} transparent={ghost} opacity={ghost ? 0.55 : 1} />
-      </mesh>
+      />
     </group>
   );
 }
@@ -608,7 +689,7 @@ function BossOffice({
   const nagging = !busy && asking > 0;
   return (
     <group>
-      <Rug zone={zone} color="#9d86c0" />
+      <Rug zone={zone} color={pick("#9d86c0", "#2b8c80")} />
       <group position={[cx - 1.4, 0, cz - 2.6]}>
         <Bookshelf />
       </group>
@@ -617,35 +698,24 @@ function BossOffice({
       </group>
       {/* The boss's big desk */}
       <group position={[cx - 0.6, 0, cz + 0.2]}>
-        <mesh position={[0, 0.74, 0]} castShadow receiveShadow>
-          <boxGeometry args={[2.4, 0.08, 1.1]} />
-          <meshStandardMaterial color="#6f4e37" />
-        </mesh>
-        <mesh position={[0, 0.36, 0.3]} castShadow>
-          <boxGeometry args={[2.3, 0.72, 0.08]} />
-          <meshStandardMaterial color="#5a3f2c" />
-        </mesh>
-        <mesh position={[0.6, 0.8, -0.1]}>
-          <boxGeometry args={[0.3, 0.04, 0.22]} />
-          <meshStandardMaterial color="#fbfaf7" />
-        </mesh>
+        <BossDesk />
       </group>
       <group position={[cx - 0.6, 0, cz - 0.6]}>
         <Chair color="#2f3540" />
         {!walking && (
           <>
-            <Person shirt="#2f3a56" skin="#e0ac8a" hair="#2b1d14" tie="#c0392b" motion={bossMotion} />
-            <Html position={[0, 2.1, 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
+            <Person shirt={pick("#2f3a56", "#22272e")} skin="#e0ac8a" hair="#2b1d14" tie={pick("#c0392b", "#14a08c")} motion={bossMotion} />
+            <Label position={[0, 2.1, 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
               <div className="nameplate nameplate--boss">You · Boss</div>
-            </Html>
+            </Label>
           </>
         )}
       </group>
       {/* The manager stands beside the desk; their bubble shows what they're doing right now. */}
       {showManager && (
         <group position={[cx + 1.5, 0, cz + 0.4]} rotation={[0, -0.6, 0]}>
-          <Person shirt="#5b8c85" skin="#c68863" hair="#121212" longHair motion={managerMotion} />
-          <Html position={[0, 2.1, 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
+          <Person shirt={pick("#5b8c85", "#4b6a8f")} skin="#c68863" hair="#121212" longHair motion={managerMotion} />
+          <Label position={[0, 2.1, 0]} center distanceFactor={14} zIndexRange={BUBBLE_Z}>
             <div
               className={`bubble bubble--manager${nagging ? " bubble--ask" : ""}`}
               onClick={() => (nagging && firstAskingId ? selectTask(firstAskingId) : openChat(true))}
@@ -655,7 +725,7 @@ function BossOffice({
                 {busy ? (activity ?? "Thinking…") : nagging ? `✋ ${asking} need${asking === 1 ? "s" : ""} your OK` : "Ready for orders"}
               </span>
             </div>
-          </Html>
+          </Label>
         </group>
       )}
     </group>
@@ -684,7 +754,7 @@ const DepartmentZone = memo(function DepartmentZone({
   return (
     <group>
       <Rug zone={zone} color={department.color} onClick={open} />
-      <Html position={[zone.center[0], 2.3, zone.center[1] - ZONE_D / 2 + 0.3]} center distanceFactor={16} zIndexRange={SIGN_Z}>
+      <Label position={[zone.center[0], 2.3, zone.center[1] - ZONE_D / 2 + 0.3]} center distanceFactor={16} zIndexRange={SIGN_Z}>
         <button
           className="zone-sign"
           style={{ "--zone": department.color } as CSSProperties}
@@ -692,15 +762,15 @@ const DepartmentZone = memo(function DepartmentZone({
           title={department.codeAccess ? "Workers may change Siverse's own code" : undefined}
         >
           <strong style={{ color: inkFor(department.color) }}>
-            {department.source === "claude-code" ? `⚡ ${department.name}` : department.name}
+            {isWatched(department) ? `⚡ ${department.name}` : department.name}
           </strong>
           <span>
-            {department.source === "claude-code"
-              ? `Claude Code · ${working.length} at work`
+            {isWatched(department)
+              ? `${working.length} at work${department.recentCount ? ` · ${department.recentCount} recent chat${department.recentCount === 1 ? "" : "s"}` : ""}`
               : `${working.length}/${department.headcount} working${queued ? ` · ${queued} waiting` : ""}${department.webAccess ? " · 🌐" : ""}${department.codeAccess ? " · 🔧" : ""}`}
           </span>
         </button>
-      </Html>
+      </Label>
       {desks.map((desk, i) => (
         <group key={i}>
           <group position={[desk.position[0], 0, desk.position[1]]}>
@@ -724,31 +794,31 @@ function PlaceholderZone({ zone, empty, showLabel }: { zone: Zone; empty: boolea
     <group>
       <Rug zone={zone} color="#ffffff" ghost onClick={() => openModal({ type: "department", departmentId: null })} />
       {showLabel && (
-        <Html position={[zone.center[0], 0.6, zone.center[1]]} center distanceFactor={16} zIndexRange={SIGN_Z}>
+        <Label position={[zone.center[0], 0.6, zone.center[1]]} center distanceFactor={16} zIndexRange={SIGN_Z}>
           <button className="zone-placeholder" onClick={() => openModal({ type: "department", departmentId: null })}>
             {empty ? "＋ Open your first department" : "＋ New department"}
           </button>
-        </Html>
+        </Label>
       )}
     </group>
   );
 }
 
-function ClaudeCodePlaceholder({ zone, connected }: { zone: Zone; connected: boolean }) {
+function WatchedPlaceholder({ zone, name, connected }: { zone: Zone; name: string; connected: boolean }) {
   const setChatTab = useStore((s) => s.setChatTab);
   const setChatOpen = useStore((s) => s.setChatOpen);
   const open = () => {
-    setChatTab("claude-code");
+    setChatTab("live");
     setChatOpen(true);
   };
   return (
     <group>
       <Rug zone={zone} color="#ffffff" ghost onClick={open} />
-      <Html position={[zone.center[0], 0.6, zone.center[1]]} center distanceFactor={16} zIndexRange={SIGN_Z}>
+      <Label position={[zone.center[0], 0.6, zone.center[1]]} center distanceFactor={16} zIndexRange={SIGN_Z}>
         <button className="zone-placeholder" onClick={open}>
-          {connected ? "⚡ Next Claude Code project goes here" : "⚡ Connect Claude Code"}
+          {connected ? `⚡ Next ${name} project goes here` : "⚡ Connect Claude Code or Codex"}
         </button>
-      </Html>
+      </Label>
     </group>
   );
 }

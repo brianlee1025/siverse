@@ -2,10 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PlanView, UsageWindow } from "../shared/types";
 import { ClaudeCliError, findClaudeCli, onRateLimit, readAuthStatus, resultError, runClaudeCli, type RateLimitInfo } from "./claudeCli";
+import { codexSignedIn, findCodexCli } from "./codexCli";
+import { codexLimits } from "./codexLogs";
 import { DATA_DIR } from "./config";
+import { currentAssistant } from "./settings";
 import { changed } from "./store";
 
-// Your Claude plan and how much of its usage limits is left, for the top bar. Everything comes
+// Your plan and how much of its usage limits is left, for the top bar. Codex writes both in its chat logs
+// (codexLogs.ts), so that needs no request at all. For Claude, everything comes
 // from the Claude Code CLI on this computer; Siverse never reads its login.
 // - The plan comes from `claude auth status`.
 // - Usage comes from the rate-limit report Claude Code makes on every headless run: the office's
@@ -25,6 +29,7 @@ interface Usage {
 
 let usage: Usage = { fiveHour: null, sevenDay: null, limited: false, updatedAt: null };
 let auth: { signedIn: boolean | null; plan: string | null } = { signedIn: null, plan: null };
+let codexAuth: boolean | null = null;
 let checking = false;
 
 function loadUsage() {
@@ -71,6 +76,10 @@ function record(info: RateLimitInfo) {
 }
 
 export async function refreshPlan() {
+  if (currentAssistant() === "codex") {
+    codexAuth = await codexSignedIn();
+    return changed();
+  }
   const status = await readAuthStatus();
   auth = status
     ? { signedIn: status.loggedIn, plan: status.loggedIn ? (status.subscriptionType ?? null) : null }
@@ -89,6 +98,7 @@ export function startPlanWatch() {
 const current = (window: UsageWindow | null) => (window && window.resetsAt > Date.now() ? window : null);
 
 export function planView(): PlanView {
+  if (currentAssistant() === "codex") return codexPlanView();
   return {
     cli: Boolean(findClaudeCli()),
     signedIn: auth.signedIn,
@@ -101,11 +111,34 @@ export function planView(): PlanView {
   };
 }
 
+/** Codex names its limits by their length; one or both can apply. */
+function codexPlanView(): PlanView {
+  const limits = codexLimits();
+  const window = (fits: (minutes: number) => boolean) => {
+    const found = limits?.windows.find((w) => fits(w.minutes));
+    return current(found ? { usedPercent: Math.min(100, Math.max(0, found.usedPercent)), resetsAt: found.resetsAt } : null);
+  };
+  const fiveHour = window((minutes) => minutes <= 24 * 60);
+  const sevenDay = window((minutes) => minutes > 24 * 60);
+  return {
+    cli: Boolean(findCodexCli()) || limits !== null,
+    // A usage report means Codex was signed in.
+    signedIn: codexAuth ?? (limits ? true : null),
+    plan: limits?.plan ?? null,
+    fiveHour,
+    sevenDay,
+    limited: Boolean(limits?.reached && (fiveHour || sevenDay)),
+    updatedAt: limits?.at ?? null,
+    checking: false,
+  };
+}
+
 /**
  * Reads the latest usage now with the smallest possible Claude Code run: Haiku, a one-line system
  * prompt and no tools. It still counts, a little, towards the plan's limits.
  */
 export async function checkUsageNow() {
+  if (currentAssistant() === "codex") return refreshPlan(); // its usage comes with the chats
   if (checking) return;
   checking = true;
   changed();

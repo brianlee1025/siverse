@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Snapshot } from "../../shared/types";
-import { isClaudeCode } from "../../shared/types";
+import { isWatched } from "../../shared/types";
 import { chainFrom } from "../failures";
 import { formatTime } from "../format";
 import { useStore } from "../store";
@@ -41,7 +41,7 @@ const shortPath = (p: string) => (p.length > 40 ? "…" + p.slice(-39) : p);
 
 /** Worked out once, when the card opens, from the raw snapshot (office tasks hide while the AI office is off). */
 function linesSince(snapshot: Snapshot, since: number): Line[] {
-  const office = snapshot.tasks.filter((t) => !isClaudeCode(t));
+  const office = snapshot.tasks.filter((t) => !isWatched(t));
   const finished = office.filter((t) => t.finishedAt);
   // The snapshot drops older finished tasks: if even the oldest one kept is newer than `since`, there may be more.
   const capped =
@@ -96,8 +96,8 @@ function liveLines(lines: Line[], askingNow: number, firstAsk: string | undefine
 export function WelcomeBack() {
   const hasSnapshot = useStore((s) => s.snapshot !== null);
   const selectTask = useStore((s) => s.selectTask);
-  const askingNow = useStore((s) => s.snapshot?.tasks.filter((t) => t.approval && !isClaudeCode(t)).length ?? 0);
-  const firstAsk = useStore((s) => s.snapshot?.tasks.find((t) => t.approval && !isClaudeCode(t))?.id);
+  const askingNow = useStore((s) => s.snapshot?.tasks.filter((t) => t.approval && !isWatched(t)).length ?? 0);
+  const firstAsk = useStore((s) => s.snapshot?.tasks.find((t) => t.approval && !isWatched(t))?.id);
   const [card, setCard] = useState<{ since: number; lines: Line[] } | null>(null);
   const checked = useRef(false); // nothing is written before the first check, or the old value would be lost
   const open = useRef(false);

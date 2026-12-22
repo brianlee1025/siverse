@@ -2,6 +2,7 @@ import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { BetaMessage, BetaToolRunnerParams } from "@anthropic-ai/sdk/resources/beta/messages";
 import { z } from "zod";
 import type { Department, Employee, Task } from "../shared/types";
+import { modelFits } from "../shared/types";
 import { blockActivity, finalText, modelParams, shorten } from "./claude";
 import { WORKER_MAX_ITERATIONS, departmentMemoryDir, employeeMemoryDir } from "./config";
 import { listDrive, readDriveFile, writeDepartmentFile } from "./drive";
@@ -142,7 +143,7 @@ export async function runWorker(
 
   const runner = client.beta.messages.toolRunner(
     {
-      ...modelParams(department.model ?? workerModel, department.effort ?? "medium"),
+      ...modelParams(modelFits(department.model, "claude") ? department.model! : workerModel, department.effort ?? "medium"),
       max_tokens: 64000,
       stream: true,
       max_iterations: WORKER_MAX_ITERATIONS,

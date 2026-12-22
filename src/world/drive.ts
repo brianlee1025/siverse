@@ -45,6 +45,7 @@ export interface DriveInput {
 export interface Waypoint {
   x: number;
   z: number;
+  label?: string; // a place picked by name; otherwise the street it's on
 }
 
 /** Shared between WalkControls (writes the pose, reads the waypoint), MapHud (draws, sets the waypoint) and

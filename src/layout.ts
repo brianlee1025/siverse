@@ -32,8 +32,19 @@ export interface Desk {
   seat: Vec2; // where the worker sits, facing +z
 }
 
+/** The lift, in the room's back right corner, with its doors towards +z. */
+export interface Lift {
+  x: number; // its middle
+  front: number; // z of the doors
+}
+
 export interface OfficeLayout {
-  boss: Zone;
+  floor: number; // 0 is the ground floor, shown as "1"
+  floors: number; // how many the office has
+  boss: Zone | null; // the boss's desk is on the ground floor
+  lift: Lift | null; // null while the office has one floor
+  meeting: Zone | null; // a table in a cell nobody uses, once there are several floors
+  arrive: [from: Vec2, to: Vec2]; // how people come in: from the street through the door, or out of the lift
   departments: Map<string, { zone: Zone; desks: Desk[] }>;
   placeholder: Zone | null; // where the next department will go
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
@@ -63,6 +74,29 @@ export interface Divider {
   glass: boolean; // the manager's office gets a glass partition instead of a planter
 }
 
+// When there are more departments than fit in one room, the office gets more floors: every floor has the same
+// room, the boss is on the first and the lift joins them.
+const GROUND_DEPARTMENTS = 6;
+const FLOOR_DEPARTMENTS = 7;
+const CELLS = COLS * 3; // the room's size once there are several floors
+/** From one floor to the next, seen from outside. */
+export const STOREY_H = 3.2;
+export const LIFT_W = 2.1;
+export const LIFT_D = 1.7;
+
+/** The departments on each floor, in order. */
+export function splitFloors<T>(departments: readonly T[]): T[][] {
+  const floors = [departments.slice(0, GROUND_DEPARTMENTS)];
+  for (let i = GROUND_DEPARTMENTS; i < departments.length; i += FLOOR_DEPARTMENTS) floors.push(departments.slice(i, i + FLOOR_DEPARTMENTS));
+  return floors;
+}
+
+/** The floor plan of every floor, from the ground up. */
+export function buildOffice(departments: Department[]): OfficeLayout[] {
+  const floors = splitFloors(departments);
+  return floors.map((own, floor) => buildFloor(own, floor, floors.length));
+}
+
 function cellCenter(index: number): Vec2 {
   const col = index % COLS;
   const row = Math.floor(index / COLS);
@@ -82,10 +116,13 @@ export function desksFor(center: Vec2, headcount: number): Desk[] {
   return desks;
 }
 
-export function buildLayout(departments: Department[]): OfficeLayout {
-  const cells = departments.length + 2; // boss + departments + placeholder
-  const cols = Math.min(COLS, cells);
-  const rows = Math.ceil(cells / COLS);
+function buildFloor(departments: Department[], floor: number, floors: number): OfficeLayout {
+  const first = floor === 0 ? 1 : 0; // the boss's cell
+  const taken = first + departments.length + (floor === floors - 1 ? 1 : 0); // … + departments + placeholder
+  const tall = floors > 1;
+  const cells = tall ? Math.min(CELLS, taken + 1) : taken; // … + the meeting table
+  const cols = tall ? COLS : Math.min(COLS, cells);
+  const rows = (tall ? CELLS : Math.ceil(cells / COLS) * COLS) / COLS;
   const width = cols * ZONE_W + (cols - 1) * GAP;
   const depth = rows * ZONE_D + (rows - 1) * GAP;
   const offsetX = -width / 2 + ZONE_W / 2;
@@ -99,7 +136,7 @@ export function buildLayout(departments: Department[]): OfficeLayout {
 
   const map = new Map<string, { zone: Zone; desks: Desk[] }>();
   departments.forEach((d, i) => {
-    const zone = zoneAt(i + 1);
+    const zone = zoneAt(i + first);
     map.set(d.id, { zone, desks: desksFor(zone.center, d.headcount) });
   });
 
@@ -109,11 +146,17 @@ export function buildLayout(departments: Department[]): OfficeLayout {
     minZ: -depth / 2 - MARGIN,
     maxZ: depth / 2 + MARGIN,
   };
-  const boss = zoneAt(0);
-  const placeholder = zoneAt(departments.length + 1);
+  const boss = floor === 0 ? zoneAt(0) : null;
+  const placeholder = floor === floors - 1 ? zoneAt(first + departments.length) : null;
+  const meeting = tall && taken < CELLS ? zoneAt(taken) : null;
   // The placeholder only counts while there are no departments yet (it's the call to action then).
-  const framed = [boss, ...[...map.values()].map((d) => d.zone), ...(departments.length ? [] : [placeholder])];
-  const focus = {
+  const framed = [
+    ...(boss ? [boss] : []),
+    ...[...map.values()].map((d) => d.zone),
+    ...(departments.length || !placeholder ? [] : [placeholder]),
+  ];
+  // Several floors: the whole room, so the lift is in view and the camera stays put from floor to floor.
+  const focus = tall ? bounds : {
     minX: Math.min(...framed.map((z) => z.center[0])) - ZONE_W / 2 - FOCUS_MARGIN.left,
     maxX: Math.max(...framed.map((z) => z.center[0])) + ZONE_W / 2 + FOCUS_MARGIN.right,
     minZ: Math.min(...framed.map((z) => z.center[1])) - ZONE_D / 2 - FOCUS_MARGIN.back,
@@ -137,16 +180,18 @@ export function buildLayout(departments: Department[]): OfficeLayout {
     const [cx, cz] = zoneAt(i).center;
     const start = cz - ZONE_D / 2 + 0.25;
     const end = cz + 0.6;
-    dividers.push({ position: [cx + ZONE_W / 2 + GAP / 2, (start + end) / 2], length: end - start, glass: i === 0 });
+    dividers.push({ position: [cx + ZONE_W / 2 + GAP / 2, (start + end) / 2], length: end - start, glass: i === 0 && !!boss });
   }
   // The coffee corner stands against the back wall, behind the back row's last gap between zones:
   // the zone signs float over the zones' back edges, so a gap keeps it in view. Windows and art skip it.
   const backZ = dividers[0]?.position[1];
   const kitchenX = dividers.filter((d) => Math.abs(d.position[1] - backZ) < 0.01).at(-1)?.position[0];
+  const lift: Lift | null = tall ? { x: bounds.maxX - LIFT_W / 2, front: bounds.minZ + LIFT_D } : null;
   const wallSlots: { x: number; kind: "window" | "art" }[] = [];
   for (let i = 0, x = bounds.minX + 2.5; x <= bounds.maxX - 2; i++, x += 2.5) {
     const kind = i % 2 === 0 ? "window" : "art";
     const clear = kind === "window" ? 2.9 : 2.1;
+    if (lift && Math.abs(x - lift.x) < clear - 0.4) continue;
     if (kitchenX === undefined || Math.abs(x - kitchenX) >= clear) wallSlots.push({ x, kind });
   }
   const roomDepth = bounds.maxZ - bounds.minZ;
@@ -158,13 +203,22 @@ export function buildLayout(departments: Department[]): OfficeLayout {
   const canopyX = Math.min(corridorX, bounds.maxX + 0.22 - 1.2); // the same rule as Exterior's canopyX
   const frontWindows: number[] = [];
   for (let x = bounds.minX + 2.5; x <= bounds.maxX - 2; x += 5) if (Math.abs(x - canopyX) >= 2.7) frontWindows.push(x);
+  const door: Vec2 = [corridorX, bounds.maxZ - 0.6];
   return {
+    floor,
+    floors,
     boss,
+    lift,
+    meeting,
+    arrive:
+      floor > 0 && lift
+        ? [[lift.x, lift.front - LIFT_D / 2], [lift.x, lift.front + 0.5]]
+        : [[door[0], bounds.maxZ + 3], door],
     departments: map,
     placeholder,
     bounds,
     focus,
-    door: [corridorX, bounds.maxZ - 0.6],
+    door,
     corridorX,
     cooler,
     dividers,
@@ -188,10 +242,31 @@ export function framing(layout: OfficeLayout, aspect: number): { distance: numbe
   const size = Math.max(maxX - minX, (maxZ - minZ) * 1.3);
   const fit = Math.max(1, 1.5 / aspect);
   const roundedFit = Math.round(fit * 4) / 4; // avoid re-framing on every pixel of a resize
+  if (layout.floors > 1) return { distance: wholeRoom(layout, 1.5 / roundedFit), fit: roundedFit };
   return { distance: (size * 0.78 + 4) * roundedFit, fit: roundedFit };
 }
 export const FRAMING_DIR: [number, number, number] = [0.38, 0.66, 0.76];
 export const FRAMING_LENGTH = Math.hypot(...FRAMING_DIR); // ≈ 1.076
+export const CAMERA_FOV = 35;
+
+/** The distance at which every corner of the room is in view: with a lift in one corner, all four matter. */
+function wholeRoom({ focus }: OfficeLayout, aspect: number): number {
+  const [dx, dy, dz] = FRAMING_DIR.map((k) => k / FRAMING_LENGTH);
+  const flat = Math.hypot(dx, dz);
+  const tall = Math.tan((CAMERA_FOV * Math.PI) / 360) * 0.94; // a little air round the edge
+  const wide = tall * aspect;
+  const [w, d] = [(focus.maxX - focus.minX) / 2, (focus.maxZ - focus.minZ) / 2];
+  let far = 0;
+  for (const x of [-w, w])
+    for (const z of [-d, d])
+      for (const y of [0, WALL_H]) {
+        const towards = x * dx + y * dy + z * dz;
+        const across = (x * dz - z * dx) / flat;
+        const up = y * flat - (dy * (x * dx + z * dz)) / flat;
+        far = Math.max(far, towards + Math.abs(across) / wide, towards + Math.abs(up) / tall);
+      }
+  return far / FRAMING_LENGTH;
+}
 
 /** The corridor in front of the cooler, where staff stop for a drink; null when the camera doesn't frame it. */
 function coolerSpot(layout: OfficeLayout): Vec2 | null {
@@ -202,13 +277,12 @@ function coolerSpot(layout: OfficeLayout): Vec2 | null {
 
 /**
  * Waypoints from the street to a seat: in from the sidewalk (3 m out, off-camera in office view), through
- * the door, up the right corridor, along the row, down the desk aisle. Leaving is the same list reversed.
+ * the door (upstairs: out of the lift), along the right corridor, along the row, down the desk aisle. Leaving is the same list reversed.
  */
 export function pathToSeat(layout: OfficeLayout, zone: Zone, seat: Vec2): Vec2[] {
   const corridorZ = zone.front + GAP / 2;
   const laneX = seat[0] + DESK_DX / 2;
-  const street: Vec2 = [layout.door[0], layout.bounds.maxZ + 3];
-  return [street, layout.door, [layout.corridorX, corridorZ], [laneX, corridorZ], [laneX, seat[1]], seat];
+  return [...layout.arrive, [layout.corridorX, corridorZ], [laneX, corridorZ], [laneX, seat[1]], seat];
 }
 
 // Permanent employees between tasks stroll the open floor: the corridors in front of each zone and
@@ -216,7 +290,7 @@ export function pathToSeat(layout: OfficeLayout, zone: Zone, seat: Vec2): Vec2[]
 
 /** Where free employees stop for a while: along the corridor in front of every zone, and at the water cooler. */
 export function strollSpots(layout: OfficeLayout): Vec2[] {
-  const zones = [layout.boss, ...[...layout.departments.values()].map((d) => d.zone)];
+  const zones = [...(layout.boss ? [layout.boss] : []), ...[...layout.departments.values()].map((d) => d.zone)];
   const spots: Vec2[] = [];
   for (const zone of zones) {
     // The boss row's far-left spot sits further in: at -2.4 its bubbles were clipped by the board.
