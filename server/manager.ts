@@ -3,13 +3,14 @@ import path from "node:path";
 import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages";
 import { z } from "zod";
-import type { Department, Employee, ScheduleCadence } from "../shared/types";
+import type { Department, Employee, ManagerSpend, ScheduleCadence } from "../shared/types";
 import { MAX_HEADCOUNT, isClaudeCode } from "../shared/types";
 import { forgetClaudeCodeManager, handleBossMessageClaudeCode } from "./ccManager";
 import { blockActivity, explainError, finalText, modelParams, shorten } from "./claude";
 import { COMPANY_MEMORY_DIR, DATA_DIR, MANAGER_MAX_ITERATIONS, MAX_CONCURRENT_WORKERS } from "./config";
 import { listDrive, readDriveFile } from "./drive";
 import { describeStaff, fireEmployee, hireEmployee, updateEmployee } from "./employees";
+import { recordManagerUsage } from "./managerUsage";
 import { createMemoryTool } from "./memory";
 import {
   OfficeError,
@@ -472,6 +473,8 @@ export async function handleBossMessage(text: string) {
     ],
   };
 
+  const spend: ManagerSpend = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  let contextTokens = 0;
   try {
     const runner = client.beta.messages.toolRunner({
       ...modelParams(managerModel, "medium"),
@@ -501,6 +504,13 @@ export async function handleBossMessage(text: string) {
         }
       });
       last = await stream.finalMessage();
+      const read = last.usage.cache_read_input_tokens ?? 0;
+      const written = last.usage.cache_creation_input_tokens ?? 0;
+      spend.inputTokens += last.usage.input_tokens;
+      spend.outputTokens += last.usage.output_tokens;
+      spend.cacheReadTokens += read;
+      spend.cacheWriteTokens += written;
+      contextTokens = last.usage.input_tokens + read + written + last.usage.output_tokens;
       if (last.stop_reason === "refusal" || last.stop_reason === "max_tokens") break;
     }
 
@@ -515,6 +525,7 @@ export async function handleBossMessage(text: string) {
     reply.text = explainError(error);
     reply.tone = "error";
   } finally {
+    if (contextTokens) recordManagerUsage(spend, contextTokens);
     reply.streaming = false;
     managerStatus.busy = false;
     managerStatus.activity = null;

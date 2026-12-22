@@ -986,6 +986,11 @@ code {
   border-top: 1px solid var(--line);
   align-items: flex-end;
 }
+.chat__usage {
+  margin: -6px 14px 10px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
 .chat__composer textarea {
   flex: 1;
   resize: none;

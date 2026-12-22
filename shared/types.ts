@@ -47,6 +47,22 @@ export interface TaskUsage {
   cacheWriteTokens?: number; // input written to the prompt cache; missing in tasks saved before it was counted
 }
 
+// What the manager's chat used, for one boss message or a whole day.
+export interface ManagerSpend {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd?: number; // claude-code engine: what Claude Code reports it would cost on the API
+}
+
+export interface ManagerUsageView {
+  contextTokens: number | null; // the size of the current conversation; null = the next message starts one
+  last: ManagerSpend | null; // the latest boss message
+  today: ManagerSpend;
+  todayMessages: number;
+}
+
 // Who does the office's work. "api": Siverse's own agents on the Claude API, billed to an
 // API key. "claude-code": each worker (and the manager) is a run of the Claude Code CLI on this
 // computer, on the boss's own Claude plan.
@@ -213,7 +229,7 @@ export interface Snapshot {
   schedules: Schedule[];
   commands: CommandView[];
   chat: ChatMessage[];
-  manager: { busy: boolean; activity: string | null };
+  manager: { busy: boolean; activity: string | null; usage: ManagerUsageView };
   maxConcurrentWorkers: number;
   claudeCode: ClaudeCodeView;
   plan: PlanView;
