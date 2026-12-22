@@ -1,18 +1,22 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
+  ASSISTANT_NAME,
   EFFORT_LEVELS,
   MAX_HEADCOUNT,
   MODEL_OPTIONS,
   WEEKDAYS,
   describeCadence,
-  isClaudeCode,
+  isWatched,
+  modelFits,
   type AskFirst,
+  type Assistant,
   type CommandView,
   type Department,
   type Effort,
   type Employee,
   type Schedule,
   type ScheduleCadence,
+  type SettingsView,
   type Snapshot,
   type Task,
 } from "../../shared/types";
@@ -20,7 +24,10 @@ import { useDraft } from "../drafts";
 import { chainFrom } from "../failures";
 import { api, LIGHT_PINS, useStore, WALK_DEFAULTS, type LightPin } from "../store";
 import { canWalk, requestLook } from "../world/WalkHud";
+
 import { DriveMarkdown } from "./DriveMarkdown";
+import { AssistantSwitch } from "./LiveFeed";
+import { WatchedDepartment } from "./WatchedDepartment";
 
 export function Modals({ snapshot }: { snapshot: Snapshot }) {
   const modal = useStore((s) => s.modal);
@@ -30,7 +37,15 @@ export function Modals({ snapshot }: { snapshot: Snapshot }) {
       return <SettingsModal snapshot={snapshot} />;
     case "department": {
       const department = snapshot.departments.find((d) => d.id === modal.departmentId) ?? null;
-      if (department?.source === "claude-code") return <ClaudeCodeProjectModal department={department} snapshot={snapshot} />;
+      // It closed while its window was open, e.g. its last watched project moved. Null is the "new" form.
+      if (!department && modal.departmentId) return <CloseWindow />;
+      if (department && isWatched(department)) {
+        return (
+          <Modal title={`⚡ ${department.name}`}>
+            <WatchedDepartment department={department} snapshot={snapshot} />
+          </Modal>
+        );
+      }
       return (
         <DepartmentModal
           key={modal.departmentId ?? "new"}
@@ -47,6 +62,12 @@ export function Modals({ snapshot }: { snapshot: Snapshot }) {
     case "file":
       return <FileModal path={modal.path} />;
   }
+}
+
+function CloseWindow() {
+  const openModal = useStore((s) => s.openModal);
+  useEffect(() => openModal(null), [openModal]);
+  return null;
 }
 
 // Forms anywhere in an open window report unsaved edits here, so the window's own close buttons can ask first.
@@ -90,7 +111,12 @@ function Modal({ title, children, wide }: { title: string; children: ReactNode; 
   );
 }
 
-const modelLabel = (id?: string) => MODEL_OPTIONS.find((m) => m.id === id)?.label.replace(/ \(.*\)$/, "") ?? id ?? "the worker model";
+/** The models of one assistant. Codex's come from Codex itself, with its own default first. */
+const modelsOf = (settings: SettingsView | undefined, assistant: Assistant): { id: string; label: string }[] =>
+  assistant === "codex" ? [{ id: "", label: "Codex's own default" }, ...(settings?.codexModels ?? [])] : [...MODEL_OPTIONS];
+
+const modelLabel = (id: string | undefined, models: { id: string; label: string }[]) =>
+  models.find((m) => m.id === id)?.label.replace(/ \(.*\)$/, "") ?? id ?? "the worker model";
 
 const EFFORT_LABELS: Record<Effort, string> = {
   low: "Low (quickest)",
@@ -100,12 +126,12 @@ const EFFORT_LABELS: Record<Effort, string> = {
   max: "Max (most thorough)",
 };
 
-function ModelSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const known = MODEL_OPTIONS.some((m) => m.id === value);
+function ModelSelect({ value, models, onChange }: { value: string; models: { id: string; label: string }[]; onChange: (v: string) => void }) {
+  const known = models.some((m) => m.id === value);
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       {!known && <option value={value}>{value}</option>}
-      {MODEL_OPTIONS.map((m) => (
+      {models.map((m) => (
         <option key={m.id} value={m.id}>
           {m.label}
         </option>
@@ -131,8 +157,15 @@ function SettingsModal({ snapshot }: { snapshot: Snapshot }) {
   const [managerModel, setManagerModel] = useState(settings.managerModel);
   const [workerModel, setWorkerModel] = useState(settings.workerModel);
   const [engine, setEngine] = useState(settings.engine);
+  const assistant = settings.assistant;
+  // The other assistant has its own engine and models: show those once it's chosen.
+  useEffect(() => {
+    setEngine(settings.engine);
+    setManagerModel(settings.managerModel);
+    setWorkerModel(settings.workerModel);
+  }, [assistant]);
   // For the warning when the boss unticks "AI office" (the office is still on until Save, so this snapshot is unfiltered).
-  const office = snapshot.tasks.filter((t) => !isClaudeCode(t));
+  const office = snapshot.tasks.filter((t) => !isWatched(t));
   const stillRunning = office.filter((t) => t.status === "working" || t.status === "queued").length;
   const stillAsking = office.filter((t) => t.approval).length;
 
@@ -141,7 +174,7 @@ function SettingsModal({ snapshot }: { snapshot: Snapshot }) {
     await api("PUT", "/api/settings", {
       companyName,
       aiOffice,
-      engine,
+      ...(assistant === "claude" ? { engine } : {}),
       managerModel,
       workerModel,
       ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
@@ -163,13 +196,21 @@ function SettingsModal({ snapshot }: { snapshot: Snapshot }) {
           <input value={companyName} onChange={(e) => setCompanyName(e.target.value)} maxLength={60} />
         </label>
 
+        <fieldset>
+          <legend>Your assistant</legend>
+          <AssistantSwitch snapshot={snapshot} />
+          <p className="hint tiny">
+            Changes right away. The office shows this assistant's chats, runs on its plan and is decorated to match.
+          </p>
+        </fieldset>
+
         <label className="checkbox toggle">
           <input type="checkbox" checked={aiOffice} onChange={(e) => setAiOffice(e.target.checked)} />
           <span>
             <strong>AI office</strong>
             <small>
-              Siverse's own manager and workers, who take orders in the chat and do real work. Watching Claude Code
-              doesn't need this.
+              Siverse's own manager and workers, who take orders in the chat and do real work. Watching{" "}
+              {ASSISTANT_NAME[assistant]} doesn't need this.
             </small>
           </span>
         </label>
@@ -181,7 +222,27 @@ function SettingsModal({ snapshot }: { snapshot: Snapshot }) {
           </p>
         )}
 
-        {aiOffice && (
+        {aiOffice && assistant === "codex" && (
+          <fieldset>
+            <legend>Who does the work</legend>
+            <p className="hint tiny">
+              The manager and every worker run as Codex on this computer, on your ChatGPT plan, so they count towards its
+              usage limits. Siverse must stay running for schedules.
+            </p>
+            {settings.codexCli.path ? (
+              <p className="hint ok tiny">
+                Found Codex {settings.codexCli.version} at <code>{settings.codexCli.path}</code>.
+              </p>
+            ) : (
+              <p className="hint tiny">
+                Codex wasn't found. Install the Codex app or CLI, sign in once, then save again. You can also point Siverse
+                at it with <code>CODEX_BIN</code> in <code>.env</code>.
+              </p>
+            )}
+          </fieldset>
+        )}
+
+        {aiOffice && assistant === "claude" && (
           <fieldset>
             <legend>Who does the work</legend>
             <label className="checkbox toggle">
@@ -217,7 +278,7 @@ function SettingsModal({ snapshot }: { snapshot: Snapshot }) {
 
         {aiOffice && (
           <>
-            {engine === "api" && (
+            {assistant === "claude" && engine === "api" && (
             <fieldset>
               <legend>Claude API key</legend>
               {settings.apiKeySource === "env" && (
@@ -257,16 +318,16 @@ function SettingsModal({ snapshot }: { snapshot: Snapshot }) {
             <div className="form__row">
               <label>
                 Manager model
-                <ModelSelect value={managerModel} onChange={setManagerModel} />
+                <ModelSelect models={modelsOf(settings, assistant)} value={managerModel} onChange={setManagerModel} />
               </label>
               <label>
                 Worker model
-                <ModelSelect value={workerModel} onChange={setWorkerModel} />
+                <ModelSelect models={modelsOf(settings, assistant)} value={workerModel} onChange={setWorkerModel} />
               </label>
             </div>
             <p className="hint tiny">
-              {engine === "claude-code"
-                ? "Every running worker is its own Claude Code run. A lighter worker model makes your plan's usage go further."
+              {assistant === "codex" || engine === "claude-code"
+                ? "Every running worker is its own run. A lighter worker model makes your plan's usage go further."
                 : "Every running worker is its own stream of API calls. A cheaper worker model lowers the cost of a busy office."}
             </p>
           </>
@@ -367,6 +428,8 @@ function DepartmentModal({
   const [model, setModel] = useState(department?.model ?? ""); // "" = office default
   const [effort, setEffort] = useState<Effort | "">(department?.effort ?? "");
   const settings = useStore((s) => s.snapshot?.settings);
+  const assistant = settings?.assistant ?? "claude";
+  const models = modelsOf(settings, assistant).filter((m) => m.id);
   const [taskTitle, setTaskTitle, clearTaskTitle] = useDraft(department ? `task:${department.id}:title` : null);
   const [taskBrief, setTaskBrief, clearTaskBrief] = useDraft(department ? `task:${department.id}:brief` : null);
   const [taskEmployee, setTaskEmployee] = useState("");
@@ -473,7 +536,7 @@ function DepartmentModal({
           <span>
             <strong>Workers may change Siverse's own code</strong>
             <small>
-              For a team that improves this app (Claude Code engine). They still can't change <code>data/</code>,{" "}
+              For a team that improves this app (not on the Claude API). They still can't change <code>data/</code>,{" "}
               <code>.env</code> or the code that enforces your approvals, but any server code runs inside Siverse, so
               only turn this on for work you trust. Their server edits restart the office, which ends any task running
               at the time.
@@ -484,9 +547,14 @@ function DepartmentModal({
           <label>
             Model
             <select value={model} onChange={(e) => setModel(e.target.value)}>
-              <option value="">Office default ({modelLabel(settings?.workerModel)})</option>
-              {model && !MODEL_OPTIONS.some((m) => m.id === model) && <option value={model}>{model}</option>}
-              {MODEL_OPTIONS.map((m) => (
+              <option value="">Office default ({modelLabel(settings?.workerModel, modelsOf(settings, assistant))})</option>
+              {model && !models.some((m) => m.id === model) && (
+                <option value={model}>
+                  {model}
+                  {modelFits(model, assistant) ? "" : ` (not on ${ASSISTANT_NAME[assistant]}: uses the default)`}
+                </option>
+              )}
+              {models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
@@ -496,7 +564,7 @@ function DepartmentModal({
           <label>
             Effort
             <select value={effort} onChange={(e) => setEffort(e.target.value as Effort | "")}>
-              <option value="">Default ({settings?.engine === "claude-code" ? "Claude Code's own" : "medium"})</option>
+              <option value="">Default ({settings?.engine === "api" ? "medium" : `${ASSISTANT_NAME[assistant]}'s own`})</option>
               {EFFORT_LEVELS.map((level) => (
                 <option key={level} value={level}>
                   {EFFORT_LABELS[level]}
@@ -507,7 +575,7 @@ function DepartmentModal({
         </div>
         <p className="hint tiny">
           For this department's workers, from their next task. Higher effort thinks longer and does more thorough work,
-          but takes longer and uses more of your {settings?.engine === "claude-code" ? "plan" : "API budget"}.
+          but takes longer and uses more of your {settings?.engine === "api" ? "API budget" : "plan"}.
         </p>
         <div className="form__actions">
           {department && (
@@ -1586,40 +1654,6 @@ function FileModal({ path }: { path: string }) {
         </div>
       ) : (
         <pre className="code">{content}</pre>
-      )}
-    </Modal>
-  );
-}
-
-function ClaudeCodeProjectModal({ department, snapshot }: { department: Department; snapshot: Snapshot }) {
-  const selectTask = useStore((s) => s.selectTask);
-  const openModal = useStore((s) => s.openModal);
-  const workers = snapshot.tasks.filter((t) => t.departmentId === department.id && t.status === "working");
-  return (
-    <Modal title={`⚡ ${department.name}`}>
-      <p className="hint">
-        A Claude Code project at <code>{department.projectPath}</code>. Siverse shows what your Claude Code sessions
-        here are doing. To give them work, type in Claude Code.
-      </p>
-      <h4>At work now</h4>
-      {workers.length === 0 ? (
-        <p className="muted">Nobody right now.</p>
-      ) : (
-        <ul className="file-list">
-          {workers.map((t) => (
-            <li key={t.id}>
-              <button
-                className="link"
-                onClick={() => {
-                  selectTask(t.id);
-                  openModal(null);
-                }}
-              >
-                {t.kind === "subagent" ? "👥" : "🧑‍💻"} {t.workerName}: {t.title}
-              </button>
-            </li>
-          ))}
-        </ul>
       )}
     </Modal>
   );

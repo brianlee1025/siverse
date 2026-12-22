@@ -4,8 +4,9 @@ import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages";
 import { z } from "zod";
 import type { Department, Employee, ManagerSpend, ScheduleCadence } from "../shared/types";
-import { MAX_HEADCOUNT, isClaudeCode } from "../shared/types";
+import { MAX_HEADCOUNT, isWatched } from "../shared/types";
 import { forgetClaudeCodeManager, handleBossMessageClaudeCode } from "./ccManager";
+import { forgetCodexManager, handleBossMessageCodex } from "./codexManager";
 import { blockActivity, explainError, finalText, modelParams, shorten } from "./claude";
 import { COMPANY_MEMORY_DIR, DATA_DIR, MANAGER_MAX_ITERATIONS, MAX_CONCURRENT_WORKERS } from "./config";
 import { listDrive, readDriveFile } from "./drive";
@@ -30,7 +31,7 @@ import {
   updateSchedule,
   whenNext,
 } from "./schedules";
-import { getClient, getSettings } from "./settings";
+import { currentEngine, getClient, getSettings } from "./settings";
 import { addChat, changed, findDepartment, findEmployee, findTask, managerStatus, state } from "./store";
 
 // The manager is the boss's chat partner: one long-running Claude conversation that turns
@@ -58,6 +59,7 @@ export function startNewDay() {
   history = [];
   saveHistory();
   forgetClaudeCodeManager();
+  forgetCodexManager();
   addChat("system", "☀️ A new workday begins. The manager starts fresh but keeps their notes.", { tone: "info" });
 }
 
@@ -88,7 +90,7 @@ ${statusLine}
 export function officeStatus(): string {
   const lines = [`Company: ${getSettings().companyName}`];
   // Claude Code projects are only mirrored in the office; the manager doesn't run them.
-  const departments = state.departments.filter((d) => !isClaudeCode(d));
+  const departments = state.departments.filter((d) => !isWatched(d));
   if (!departments.length) {
     lines.push("Departments: none yet.");
   } else {
@@ -107,7 +109,7 @@ export function officeStatus(): string {
       lines.push(staff.length ? "  Permanent employees:" : "  Permanent employees: none (temps only).", ...staff);
     }
   }
-  const recent = state.tasks.filter((t) => !isClaudeCode(t)).slice(-15);
+  const recent = state.tasks.filter((t) => !isWatched(t)).slice(-15);
   if (recent.length) {
     lines.push("Recent tasks (oldest first):");
     for (const t of recent) {
@@ -125,7 +127,7 @@ export function officeStatus(): string {
 function requireDepartment(ref: string): Department {
   const department = findDepartment(ref);
   if (!department) {
-    const names = state.departments.filter((d) => !isClaudeCode(d)).map((d) => d.name).join(", ") || "none";
+    const names = state.departments.filter((d) => !isWatched(d)).map((d) => d.name).join(", ") || "none";
     throw new OfficeError(`No department "${ref}". Existing departments: ${names}.`);
   }
   return department;
@@ -449,8 +451,10 @@ export async function handleBossMessage(text: string) {
   if (managerStatus.busy) throw new OfficeError("The manager is still replying. Wait a moment.");
   addChat("boss", text);
 
-  if (getSettings().engine === "claude-code") {
-    return handleBossMessageClaudeCode(text, officeStatus(), systemPrompt(getSettings().companyName, true));
+  const engine = currentEngine();
+  if (engine !== "api") {
+    const handle = engine === "codex" ? handleBossMessageCodex : handleBossMessageClaudeCode;
+    return handle(text, officeStatus(), systemPrompt(getSettings().companyName, true));
   }
 
   const client = getClient();

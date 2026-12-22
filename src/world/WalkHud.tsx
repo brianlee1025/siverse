@@ -56,6 +56,7 @@ export function WalkHud() {
     if (!t) return null;
     if (t.kind === "desk") return "Sit down · office view";
     if (t.kind === "car") return "Get in"; // GTA round
+    if (t.kind === "lift") return null; // the lift has its own panel (Floors.tsx)
     const name = s.snapshot?.departments.find((d) => d.id === t.id)?.name;
     if (!name) return null;
     // Round 14 (R8): the team's state, from the same snapshot as the ✋ line. Still one string, so zustand
@@ -70,6 +71,13 @@ export function WalkHud() {
     return `Open ${name}${working ? ` · ${working} working` : ""}${asks ? ` · ✋ ${asks}` : ""}`;
   });
   const driving = useStore((s) => s.driving);
+  const cityView = useStore((s) => s.cityView);
+  const goHome = useStore((s) => s.goHome);
+  const home = cityView && !walking && (
+    <button className="btn btn--sm home-btn" onClick={goHome} title="Bring the camera back to your office">
+      🏢 Back to the office
+    </button>
+  );
   const [locked, setLocked] = useState(false);
   const [allowed] = useState(canWalk);
 
@@ -103,18 +111,21 @@ export function WalkHud() {
     };
   }, []);
 
-  if (!allowed) return null;
+  if (!allowed) return home || null; // touch has no walk mode, but it can zoom out
   if (!walking)
     return (
-      <button
-        className="btn btn--sm walk-btn"
-        onClick={() => setViewMode("walk")}
-        onPointerEnter={prefetchWalk}
-        onFocus={prefetchWalk}
-        title="Walk around (V)"
-      >
-        🚶 Walk <kbd className="walk-btn__key">V</kbd>
-      </button>
+      <>
+        <button
+          className="btn btn--sm walk-btn"
+          onClick={() => setViewMode("walk")}
+          onPointerEnter={prefetchWalk}
+          onFocus={prefetchWalk}
+          title="Walk around (V)"
+        >
+          🚶 Walk <kbd className="walk-btn__key">V</kbd>
+        </button>
+        {home}
+      </>
     );
   return (
     <>

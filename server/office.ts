@@ -1,14 +1,15 @@
 import type { Department, Effort, Employee, Task } from "../shared/types";
-import { MAX_HEADCOUNT, isClaudeCode } from "../shared/types";
+import { MAX_HEADCOUNT, isWatched } from "../shared/types";
 import { DEMO_MODE, MAX_CONCURRENT_WORKERS } from "./config";
 import { runClaudeCodeWorker } from "./ccWorker";
+import { runCodexWorker } from "./codexWorker";
 import { explainError } from "./claude";
 import { runDemoWorker } from "./demo";
 import { deleteDepartmentCommands, endCommandSession } from "./commands";
 import { departmentStaff, fitStaffToDesks, removeDepartmentStaff } from "./employees";
 import { pickWorkerName } from "./names";
 import { deleteDepartmentSchedules } from "./schedules";
-import { aiOfficeEnabled, engineReady, getSettings } from "./settings";
+import { aiOfficeEnabled, currentEngine, engineReady } from "./settings";
 import { addChat, changed, findDepartment, newId, nextDepartmentColor, slugify, state } from "./store";
 import { runWorker } from "./worker";
 
@@ -152,12 +153,15 @@ export function assignTask(
   return task;
 }
 
-function rejectClaudeCode(task: Task) {
-  if (isClaudeCode(task)) throw new OfficeError("That's a Claude Code session. Manage it from Claude Code.");
+function rejectWatched(task: Task) {
+  if (isWatched(task)) {
+    const name = task.source === "codex" ? "Codex" : "Claude Code";
+    throw new OfficeError(`That's a ${name} session. Manage it from ${name}.`);
+  }
 }
 
 export function cancelTask(task: Task) {
-  rejectClaudeCode(task);
+  rejectWatched(task);
   if (task.status === "queued") {
     finish(task, "cancelled", { error: "Cancelled by the boss." });
   } else if (task.status === "working") {
@@ -181,7 +185,7 @@ function briefForRetry(task: Task): string {
 }
 
 export function retryTask(task: Task): Task {
-  rejectClaudeCode(task);
+  rejectWatched(task);
   // A follow-up that failed: run that follow-up again on the same task.
   if (task.thread?.at(-1)?.role === "boss") return followUpTask(task);
   const department = state.departments.find((d) => d.id === task.departmentId);
@@ -207,7 +211,7 @@ export function retryTask(task: Task): Task {
  * it already made. Without a message it re-runs a follow-up that failed.
  */
 export function followUpTask(task: Task, text?: string): Task {
-  rejectClaudeCode(task);
+  rejectWatched(task);
   if (task.status === "queued" || task.status === "working") {
     throw new OfficeError(`${task.workerName ?? "Someone"} is still on it. Follow up once it's done.`);
   }
@@ -289,7 +293,7 @@ function start(task: Task, department: Department, deskIndex: number, employee?:
     ...state.tasks.filter((t) => t.status === "working").map((t) => t.workerName ?? ""),
     ...state.employees.map((e) => e.name),
   ]);
-  const engine = getSettings().engine;
+  const engine = currentEngine();
   Object.assign(task, {
     status: "working",
     startedAt: Date.now(),
@@ -303,7 +307,7 @@ function start(task: Task, department: Department, deskIndex: number, employee?:
 
   const controller = new AbortController();
   running.set(task.id, controller);
-  const run = DEMO_MODE ? runDemoWorker : engine === "claude-code" ? runClaudeCodeWorker : runWorker;
+  const run = DEMO_MODE ? runDemoWorker : engine === "codex" ? runCodexWorker : engine === "claude-code" ? runClaudeCodeWorker : runWorker;
   run(task, department, controller.signal, employee)
     .then((summary) => {
       task.thread?.push({ role: "worker", text: summary, at: Date.now() });

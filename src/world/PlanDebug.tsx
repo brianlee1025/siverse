@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { Department } from "../../shared/types";
-import { buildLayout } from "../layout";
+import { buildOffice } from "../layout";
 import { useStore } from "../store";
 import { buildCityBlock, checkBlock, type CityBlock, type LotUse, type Rect, type Slot } from "./cityBlock";
 import { citySeedFor } from "./rng";
@@ -20,7 +20,7 @@ const SLOT_COLOUR: Record<Slot["kind"], string> = { lamp: "#ffffff", signal: "#e
 export default function PlanDebug({ departments, companyName }: { departments: Department[]; companyName: string }) {
   // The same key as OfficeScene, so the plan follows the same floor plan.
   const floorPlanKey = departments.map((d) => `${d.id}:${d.headcount}`).join("|");
-  const layout = useMemo(() => buildLayout(departments), [floorPlanKey]);
+  const layout = useMemo(() => buildOffice(departments)[0], [floorPlanKey]);
   const citySeed = useStore((s) => s.citySeed);
   const walking = useStore((s) => s.viewMode === "walk");
   const seed = citySeedFor(companyName, citySeed);
@@ -28,11 +28,11 @@ export default function PlanDebug({ departments, companyName }: { departments: D
   const problems = useMemo(() => {
     const out = checkBlock(block);
     if (JSON.stringify(buildCityBlock(layout, seed)) !== JSON.stringify(block)) out.push("not deterministic");
-    // Bigger offices than this one: the deep-office guard and the frontage rule only matter there. buildLayout
+    // Bigger offices than this one: the deep-office guard and the frontage rule only matter there. buildOffice
     // reads only id and headcount. Three more builds per change (≈ 0.1 ms each), never per frame.
     for (const n of [1, 6, 9]) {
       const fake = Array.from({ length: n }, (_, i) => ({ id: `t${i}`, headcount: 3 })) as unknown as Department[];
-      for (const p of checkBlock(buildCityBlock(buildLayout(fake), seed))) out.push(`n=${n}: ${p}`);
+      for (const p of checkBlock(buildCityBlock(buildOffice(fake)[0], seed))) out.push(`n=${n}: ${p}`);
     }
     // Round 13: the signal's timing over one 90 s cycle, in 0.5 s steps. Never both green, and green only moves
     // to the other approach through an all-red sample (checked across the wrap too).

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Department, Employee, Task } from "../shared/types";
+import { modelFits } from "../shared/types";
 import { shorten } from "./claude";
 import {
   ClaudeCliError,
@@ -39,10 +40,11 @@ const MAX_TURNS_CODE = 120;
 // Never needed for office work, and some can reach beyond the folders above. Approved commands
 // don't need a shell either: Siverse runs them (server/commands.ts) through run_command.
 const NEVER = ["Bash", "BashOutput", "KillShell", "Task", "NotebookEdit", "SlashCommand"];
-const WORKER_MCP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "siverse-worker-mcp.mjs");
+export const WORKER_MCP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "scripts", "siverse-worker-mcp.mjs");
 const RUNS_DIR = path.join(DATA_DIR, "runs");
 
-function prompt(task: Task, department: Department, departmentDir: string, notesDir: string, employee?: Employee, myNotesDir?: string) {
+/** What a worker is told, on Claude Code or Codex. */
+export function workerPrompt(task: Task, department: Department, departmentDir: string, notesDir: string, employee?: Employee, myNotesDir?: string) {
   const { companyName } = getSettings();
   const commands = commandsBrief(department);
   const myNotes = employee
@@ -123,14 +125,14 @@ function relativeName(file: string, departmentDir: string) {
 }
 
 /** The drive path of a file the worker saved, if it is inside its department's folder. */
-function drivePath(file: string, departmentDir: string): string | null {
+export function drivePath(file: string, departmentDir: string): string | null {
   const absolute = path.resolve(departmentDir, file);
   const relative = path.relative(departmentDir, absolute);
   if (relative.startsWith("..") || path.isAbsolute(relative)) return null;
   return path.relative(DRIVE_DIR, absolute).split(path.sep).join("/");
 }
 
-function pushActivity(task: Task, line: string) {
+export function pushActivity(task: Task, line: string) {
   task.activity.push(shorten(line));
   if (task.activity.length > ACTIVITY_LINES) task.activity.splice(0, task.activity.length - ACTIVITY_LINES);
   changed();
@@ -171,9 +173,9 @@ export async function runClaudeCodeWorker(
 
   const result = await runClaudeCli({
     cwd: departmentDir,
-    prompt: prompt(task, department, departmentDir, notesDir, employee, myNotesDir),
+    prompt: workerPrompt(task, department, departmentDir, notesDir, employee, myNotesDir),
     args: [
-      "--model", department.model ?? getSettings().workerModel,
+      "--model", modelFits(department.model, "claude") ? department.model! : getSettings().workerModel,
       ...(department.effort ? ["--effort", department.effort] : []),
       "--tools", [...BUILT_IN_TOOLS, ...(department.webAccess ? WEB_TOOLS : [])].join(","),
       "--max-turns", String(department.codeAccess ? MAX_TURNS_CODE : MAX_TURNS),

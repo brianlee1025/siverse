@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
 import type { CommandView, Snapshot, Task } from "../../shared/types";
-import { describeCadence, isClaudeCode } from "../../shared/types";
+import { ASSISTANT_NAME, describeCadence, isWatched } from "../../shared/types";
 import { inkFor } from "../colors";
 import { useDraft } from "../drafts";
 import { failureKind, minutesLeft, URGENT_MINUTES, resetHint, scheduleLabel, skippedFollowers, splitBrief } from "../failures";
@@ -78,10 +78,10 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
   const department = snapshot.departments.find((d) => d.id === task.departmentId);
   // Only the task opened from Recent work: the board, a toast or "Try again" (a new id) shows no link.
   const back = taskFrom?.taskId === task.id ? taskFrom.departmentId : null;
-  const fromClaudeCode = isClaudeCode(task);
-  const active = !fromClaudeCode && (task.status === "working" || task.status === "queued");
+  const watched = isWatched(task);
+  const active = !watched && (task.status === "working" || task.status === "queued");
   const schedule = task.scheduleId ? snapshot.schedules.find((s) => s.id === task.scheduleId) : undefined;
-  const canFollowUp = !fromClaudeCode && !active && Boolean(department) && snapshot.settings.aiOffice;
+  const canFollowUp = !watched && !active && Boolean(department) && snapshot.settings.aiOffice;
 
   const once = async (send: () => Promise<unknown>) => {
     if (busy) return;
@@ -126,7 +126,7 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
           {/* Round 13 (R8): the same path as the department window's Walk there (round 12). Office teams aren't
               in the scene while the AI office is off (App.tsx visibleSnapshot), so the jump would go nowhere.
               It can't hide an approval: a new ask still releases the lock (WalkControls). */}
-          {walkable && department && !fromClaudeCode && snapshot.settings.aiOffice && (
+          {walkable && department && !watched && snapshot.settings.aiOffice && (
             <button
               type="button"
               className="task-detail__back"
@@ -150,7 +150,7 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
           </h3>
         </div>
         <span className={`pill pill--${task.status}`}>
-          {fromClaudeCode && task.status === "working" ? "Live" : STATUS_LABEL[task.status]}
+          {watched && task.status === "working" ? "Live" : STATUS_LABEL[task.status]}
         </span>
         <button className="icon-btn" onClick={() => selectTask(null)} aria-label="Close task details">
           ✕
@@ -158,10 +158,10 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
       </header>
 
       <div className="task-detail__body">
-        {fromClaudeCode && (
+        {watched && (
           <p className="muted tiny">
-            ⚡ {task.kind === "subagent" ? "A subagent" : "A session"} in your Claude Code
-            {department?.projectPath ? <> · <code>{department.projectPath}</code></> : null}
+            ⚡ {task.kind === "subagent" ? "A subagent" : "A session"} in your {ASSISTANT_NAME[task.source === "codex" ? "codex" : "claude"]}
+            {task.projectPath ? <> · <code>{task.projectPath}</code></> : null}
           </p>
         )}
         {task.scheduleId && (
@@ -176,7 +176,7 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
         ) : (
           task.summary && (
             <section>
-              <h4>{fromClaudeCode ? "Latest reply" : "Summary"}</h4>
+              <h4>{watched ? "Latest reply" : "Summary"}</h4>
               <div className="prose">
                 {/* Workers write paths relative to their department's folder (server/drive.ts). */}
                 <DriveMarkdown base={`${task.departmentId}/`}>{task.summary}</DriveMarkdown>
@@ -231,7 +231,7 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
         )}
         {brief && (
           <details>
-            <summary>{fromClaudeCode ? (task.kind === "subagent" ? "Its brief" : "Your latest request") : "Brief from the manager"}</summary>
+            <summary>{watched ? (task.kind === "subagent" ? "Its brief" : "Your latest request") : "Brief from the manager"}</summary>
             <p className="brief">{brief.ask}</p>
             {/* The server's own notes, folded: plain text like the brief, no Markdown (it would merge line breaks). */}
             {brief.notes.map((note) => (
@@ -242,14 +242,14 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
             ))}
           </details>
         )}
-        {!fromClaudeCode && (
+        {!watched && (
           <p className="muted tiny">
             {task.id} · {task.usage.inputTokens.toLocaleString()} in / {task.usage.outputTokens.toLocaleString()} out
             tokens
             {task.usage.cacheReadTokens ? ` · ${task.usage.cacheReadTokens.toLocaleString()} cached` : ""}
             {task.usage.cacheWriteTokens ? ` · ${task.usage.cacheWriteTokens.toLocaleString()} written to cache` : ""}
-            {task.engine === "claude-code" &&
-              ` · ran on Claude Code (your plan)${
+            {task.engine && task.engine !== "api" &&
+              ` · ran on ${task.engine === "codex" ? "Codex" : "Claude Code"} (your plan)${
                 typeof task.costUsd === "number" ? `, about $${task.costUsd.toFixed(2)} if it had used the API` : ""
               }`}
           </p>

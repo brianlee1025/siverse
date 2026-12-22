@@ -113,3 +113,43 @@ export function routeTo(grid: CityGrid, from: P, to: P): P[] {
 
 /** Length of a polyline, in metres. */
 export const pathLength = (p: P[]) => p.reduce((n, q, k) => (k ? n + Math.hypot(q[0] - p[k - 1][0], q[1] - p[k - 1][1]) : 0), 0);
+
+const ON_ROUTE = 14; // m from its line: half an avenue
+const WORTH_IT = 10; // m shorter before the directions change
+
+/**
+ * `fresh`, or what's left of `old` if you're still on it and it's about as short. A street grid has many routes of
+ * the same length, and picking again at every step would change the directions in the middle of a turn.
+ */
+export function stickTo(old: P[], fresh: P[]): P[] {
+  const [x, z] = fresh[0];
+  let near = ON_ROUTE;
+  let kept: P[] | null = null;
+  for (let k = 1; k < old.length - 2; k++) {
+    const [ax, az] = old[k];
+    const [dx, dz] = [old[k + 1][0] - ax, old[k + 1][1] - az];
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    const on: P = [ax + t * dx, az + t * dz];
+    const far = Math.hypot(x - on[0], z - on[1]);
+    if (far <= near) {
+      near = far;
+      kept = [fresh[0], on, ...old.slice(k + 1)];
+    }
+  }
+  return kept && pathLength(kept) < pathLength(fresh) + WORTH_IT ? kept : fresh;
+}
+
+/** The first real corner ahead on a route: how far, which way, and a point on the road it leads onto. */
+export function nextTurn(route: P[]): { metres: number; right: boolean; onto: P } | null {
+  // The first leg only joins the road's centre line, so directions start at its end.
+  const p = route.slice(1).filter((q, k, all) => !k || Math.hypot(q[0] - all[k - 1][0], q[1] - all[k - 1][1]) > 0.5);
+  let metres = 0;
+  for (let k = 1; k < p.length - 1; k++) {
+    const [ax, az] = [p[k][0] - p[k - 1][0], p[k][1] - p[k - 1][1]];
+    const [bx, bz] = [p[k + 1][0] - p[k][0], p[k + 1][1] - p[k][1]];
+    metres += Math.hypot(ax, az);
+    const cross = ax * bz - az * bx; // z points south, so positive is clockwise: a right turn
+    if (Math.abs(cross) > 0.5 * Math.hypot(ax, az) * Math.hypot(bx, bz)) return { metres, right: cross > 0, onto: [p[k][0] + bx / 2, p[k][1] + bz / 2] };
+  }
+  return null;
+}

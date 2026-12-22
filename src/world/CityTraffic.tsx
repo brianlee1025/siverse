@@ -1,80 +1,77 @@
 import { useEffect, useLayoutEffect, useMemo } from "react";
 import { useFrame } from "@react-three/fiber";
-import { BoxGeometry, Color, DynamicDrawUsage, InstancedBufferAttribute, InstancedMesh, Matrix4, type Material } from "three";
+import { Color, DynamicDrawUsage, InstancedMesh, Matrix4, Vector3, type Material } from "three";
 import { STREET_Y } from "../layout";
 import { motion } from "../motion";
-import { CAR_L, CAR_W, STYLE, type CityGrid } from "./cityGrid";
+import { CAR_L, CAR_W, type CityGrid } from "./cityGrid";
+import { NEAR, propGeometry, type Detail, type PropKind } from "./props";
 import { carScale, createTraffic, live, stepTraffic, type Traffic as Sim } from "./traffic";
 
 // Round 14 (roadmap 5a-i): the moving cars, drawn inside City (a plain import: City is already a lazy chunk).
 // Named CityTraffic, not Traffic: Windows file names ignore case, so "./Traffic" would resolve to traffic.ts.
-// calls: +1, by day and at night. One instanced box mesh, 4 boxes per car (chassis, body, cabin, and a roof
-// sign on cabs), in City's patched material as "plain" (never cut away, no windows). The cars move, so the mesh
-// is never frustum-culled: InstancedMesh culls as one object, with the bounding sphere of its first matrices.
+// calls: up to +5, by day and at night: the cars, the cabs (full models near the camera, simple ones past NEAR,
+// props.ts) and their contact shadows. The cars move, so the
+// meshes are never frustum-culled: InstancedMesh culls as one object, with the bounding sphere of its first matrices.
 // Under reduced motion the cars stand still where cityGrid starts them (mid-block, clear of the crossings).
 
-const PER_CAR = 4;
-const CHASSIS = "#15171a";
-const CABIN = "#22272e";
-const ROOF_SIGN = "#f3e3a0";
 const m4 = new Matrix4();
 const col = new Color();
+const scl = new Vector3();
+const UP = new Vector3(0, 1, 0);
 
-/** [along, across, y bottom, h, along offset towards the rear] per box, as addCar draws a parked car. */
-const PARTS: [number, number, number, number, number][] = [
-  [CAR_L - 0.3, CAR_W - 0.1, 0, 0.35, 0],
-  [CAR_L, CAR_W, 0.3, 0.6, 0],
-  [2.4, CAR_W - 0.2, 0.9, 0.52, 0.3],
-  [0.25, 0.7, 1.42, 0.18, 0.3],
-];
-
-function write(mesh: InstancedMesh, t: Sim) {
-  t.cars.forEach((car, ci) => {
-    const lane = t.lanes[car.lane];
-    const sc = carScale(t, car);
-    const alongX = lane.axis === "x";
-    PARTS.forEach(([along, across, y, h, back], p) => {
-      const k = p === 3 && !car.cab ? 0 : sc;
-      const s = car.s - lane.dir * back * k;
-      const x = alongX ? s : lane.fixed;
-      const z = alongX ? lane.fixed : s;
-      m4.makeScale((alongX ? along : across) * k, h * k, (alongX ? across : along) * k).setPosition(x, STREET_Y + (y + h / 2) * k, z);
-      mesh.setMatrixAt(ci * PER_CAR + p, m4);
-    });
-  });
-  mesh.instanceMatrix.needsUpdate = true;
+/** A mesh of cars that move: never culled, its matrices rewritten every frame. */
+export function carMesh(kind: PropKind, mat: Material, count: number, detail: Detail = 0): InstancedMesh {
+  const m = new InstancedMesh(propGeometry(kind, detail), mat, Math.max(1, count));
+  m.count = count;
+  m.instanceMatrix.setUsage(DynamicDrawUsage);
+  m.frustumCulled = false;
+  if (kind === "shadow") m.renderOrder = 1;
+  return m;
+}
+/** Puts car i (and its shadow i) at x, z, facing `yaw` (0 = −z), `k` of its full size. */
+export function placeCar(cars: InstancedMesh, i: number, shadows: InstancedMesh, j: number, x: number, z: number, yaw: number, k = 1) {
+  cars.setMatrixAt(i, m4.makeRotationAxis(UP, yaw).scale(scl.setScalar(k)).setPosition(x, STREET_Y, z));
+  shadows.setMatrixAt(j, m4.makeRotationAxis(UP, yaw).scale(scl.set(CAR_W * 1.5 * k, 1, CAR_L * 1.5 * k)).setPosition(x, STREET_Y + 0.012, z));
 }
 
-export default function CityTraffic({ grid, mat }: { grid: CityGrid; mat: Material }) {
+interface Fleet {
+  car: [near: InstancedMesh, far: InstancedMesh];
+  cab: [near: InstancedMesh, far: InstancedMesh];
+  shadows: InstancedMesh;
+}
+const all = (f: Fleet) => [...f.car, ...f.cab, f.shadows];
+
+function write(f: Fleet, t: Sim, eye: Vector3) {
+  for (const m of [...f.car, ...f.cab]) m.count = 0;
+  t.cars.forEach((car, i) => {
+    const lane = t.lanes[car.lane];
+    const alongX = lane.axis === "x";
+    const yaw = alongX ? -lane.dir * (Math.PI / 2) : lane.dir > 0 ? Math.PI : 0;
+    const x = alongX ? car.s : lane.fixed;
+    const z = alongX ? lane.fixed : car.s;
+    const m = f[car.cab ? "cab" : "car"][Math.hypot(x - eye.x, eye.y, z - eye.z) < NEAR ? 0 : 1];
+    m.setColorAt(m.count, col.set(car.color));
+    placeCar(m, m.count++, f.shadows, i, x, z, yaw, carScale(t, car));
+  });
+  for (const m of all(f)) {
+    m.instanceMatrix.needsUpdate = true;
+    if (m.instanceColor) m.instanceColor.needsUpdate = true;
+  }
+}
+
+export default function CityTraffic({ grid, mat, shadow }: { grid: CityGrid; mat: Material; shadow: Material }) {
   const sim = useMemo(() => createTraffic(grid.traffic), [grid]);
   const offsets = useMemo(() => grid.intersections.map((i) => i.offset), [grid]);
-  const mesh = useMemo(() => {
-    const n = Math.max(1, sim.cars.length * PER_CAR);
-    const geo = new BoxGeometry(1, 1, 1);
-    const city = new Float32Array(n * 4);
-    for (let i = 0; i < n; i++) city.set([STYLE.plain, 3.5, 2, 0], i * 4);
-    geo.setAttribute("aCity", new InstancedBufferAttribute(city, 4));
-    const m = new InstancedMesh(geo, mat, n);
-    m.count = sim.cars.length * PER_CAR;
-    m.instanceMatrix.setUsage(DynamicDrawUsage);
-    m.frustumCulled = false;
-    m.castShadow = false;
-    m.receiveShadow = false;
+  const fleet = useMemo<Fleet>(() => {
+    const n = sim.cars.length;
+    const pair = (kind: PropKind): Fleet["car"] => [carMesh(kind, mat, n), carMesh(kind, mat, n, 1)];
+    const f: Fleet = { car: pair("car"), cab: pair("cab"), shadows: carMesh("shadow", shadow, n) };
     // Colours before the first render, so the shader is compiled with instance colours.
-    sim.cars.forEach((car, ci) => {
-      [CHASSIS, car.color, CABIN, ROOF_SIGN].forEach((c, p) => m.setColorAt(ci * PER_CAR + p, col.set(c)));
-    });
-    if (m.instanceColor) m.instanceColor.needsUpdate = true;
-    write(m, sim);
-    return m;
-  }, [sim, mat]);
-  useEffect(
-    () => () => {
-      mesh.geometry.dispose();
-      mesh.dispose();
-    },
-    [mesh],
-  );
+    if (n) for (const m of [...f.car, ...f.cab]) m.setColorAt(0, col.set("#ffffff"));
+    write(f, sim, new Vector3());
+    return f;
+  }, [sim, mat, shadow]);
+  useEffect(() => () => all(fleet).forEach((m) => m.dispose()), [fleet]);
 
   // The shared ref WalkControls reads (car boxes) and writes (the walker).
   useLayoutEffect(() => {
@@ -84,13 +81,19 @@ export default function CityTraffic({ grid, mat }: { grid: CityGrid; mat: Materi
     };
   }, [sim]);
 
-  useFrame((_, delta) => {
-    // Only while the city shows: the mesh sits in City's group, inside Exterior's hidden group.
-    if (!mesh.parent?.parent?.visible) return;
-    if (motion.reduced) return; // frozen at the start spots (written once above)
-    stepTraffic(sim, Math.min(delta, 0.05), Date.now(), offsets, live.walker);
-    write(mesh, sim);
+  useFrame(({ camera }, delta) => {
+    // Only while the city shows: the meshes sit in City's group, inside Exterior's hidden group.
+    if (!fleet.shadows.parent?.parent?.visible) return;
+    // Under reduced motion they stay at their start spots.
+    if (!motion.reduced) stepTraffic(sim, Math.min(delta, 0.05), Date.now(), offsets, live.walker);
+    write(fleet, sim, camera.position);
   });
 
-  return <primitive object={mesh} />;
+  return (
+    <>
+      {all(fleet).map((m) => (
+        <primitive key={m.uuid} object={m} />
+      ))}
+    </>
+  );
 }
