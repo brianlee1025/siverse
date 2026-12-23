@@ -216,6 +216,11 @@ export default function WalkControls({ layout, floors, name }: { layout: OfficeL
       show(0);
       return { x: ground.door[0], z: ground.bounds.maxZ + 2.2, yaw: Math.PI, pitch: -0.05 };
     }
+    // Round 15 (2b-ii-c-i, "🏢 Back inside"): 1.2 m inside the front wall, in the door's corridor, facing the room.
+    if (to && "door" in to) {
+      show(0);
+      return { x: ground.door[0], z: ground.door[1] - 0.6, yaw: 0, pitch: 0 };
+    }
     // GTA round (?view=walk&at=car): beside the first car (WalkControls then gets in).
     if (to && "car" in to) {
       show(0);
@@ -280,7 +285,7 @@ export default function WalkControls({ layout, floors, name }: { layout: OfficeL
     return () => {
       setEvents({ enabled: true });
       canvas?.classList.remove("scene--street");
-      useStore.setState({ walkTarget: null, walkPlace: null, driving: false });
+      useStore.setState({ walkTarget: null, walkPlace: null, walkOutside: false, driving: false });
       live.walker = null; // cars stop waiting for someone who left
       drive.mapOpen = false;
       resetLift();
@@ -391,6 +396,10 @@ export default function WalkControls({ layout, floors, name }: { layout: OfficeL
       // "Walk there" while already walking: jump to the team. Clearing walkTo notifies again with null,
       // which the first check ignores. From a car, you get out first.
       if (s.walkTo && s.walkTo !== prev.walkTo) {
+        if ("door" in s.walkTo) {
+          resetLift(); // a stale ride can't carry on after the jump
+          useStore.setState({ liftTo: null });
+        }
         const to = spotForRef.current(s.walkTo);
         useStore.setState({ walkTo: null });
         const c = cam.current;
@@ -526,6 +535,7 @@ export default function WalkControls({ layout, floors, name }: { layout: OfficeL
     if (!onStreet.current) {
       onStreet.current = true;
       gl.domElement.closest(".scene-canvas")?.classList.add("scene--street");
+      useStore.setState({ walkOutside: true });
     }
   };
 
@@ -675,6 +685,7 @@ export default function WalkControls({ layout, floors, name }: { layout: OfficeL
     if (inside === !onStreet.current) return;
     onStreet.current = !inside;
     gl.domElement.closest(".scene-canvas")?.classList.toggle("scene--street", !inside);
+    useStore.setState({ walkOutside: !inside }); // behind the change guard above: one store write per change
   });
 
   // No position prop: a hire re-builds the layout, and a prop would teleport the boss back to the spawn.

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
+import { quality } from "../scene/Atmosphere";
 
 // ?fps (lazy chunk): frame rate, draw calls and triangles, bottom-right of the scene. A plain DOM node
 // written twice a second, so it costs no React renders. gl.info resets on each render, so inside useFrame
@@ -35,7 +36,8 @@ export default function FpsDebug() {
     if (t.time * 1000 < EVERY_MS || !box.current) return;
     const { calls, triangles } = gl.info.render;
     const { geometries, textures } = gl.info.memory;
-    box.current.textContent = `${Math.round(t.frames / t.time)} fps · ${calls} calls · ${(triangles / 1000).toFixed(1)}k tris · ${geometries} geo · ${textures} tex`;
+    const q = `q${quality.level}${quality.pinned ? "📌" : ""}${quality.calm ? " · calm" : ""}`;
+    box.current.textContent = `${Math.round(t.frames / t.time)} fps · ${calls} calls · ${(triangles / 1000).toFixed(1)}k tris · ${geometries} geo · ${textures} tex · ${q}`;
     t.frames = 0;
     t.time = 0;
   });

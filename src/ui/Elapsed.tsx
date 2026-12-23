@@ -28,9 +28,9 @@ export function usualRun(tasks: Task[], scheduleId: string): number | undefined 
 /**
  * "working · 4 min" while a task runs, "took 6 min" once it's done. It keeps its own slow clock,
  * so only this text re-renders, not the board or the 3D office. With `usual`, a live run adds
- * "usually ~25 min".
+ * "usually ~25 min". `bare` leaves out the word "working", for places that already say it.
  */
-export function Elapsed({ task, before = "", usual }: { task: Task; before?: string; usual?: number }) {
+export function Elapsed({ task, before = "", usual, bare }: { task: Task; before?: string; usual?: number; bare?: boolean }) {
   const live = task.status === "working" && Boolean(task.startedAt);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -42,7 +42,7 @@ export function Elapsed({ task, before = "", usual }: { task: Task; before?: str
   if (!task.startedAt) return null;
   if (live) {
     const ran = now - task.startedAt;
-    const text = `${before}working · ${duration(ran)}`;
+    const text = `${before}${bare ? "" : "working · "}${duration(ran)}`;
     if (!usual) return <>{text}</>;
     if (ran > usual * LONG_FACTOR) return <span className="elapsed--long">{`${text} · longer than usual`}</span>;
     return <>{`${text} · usually ~${duration(usual)}`}</>;

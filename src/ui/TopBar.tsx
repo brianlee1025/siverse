@@ -3,6 +3,7 @@ import { ASSISTANT_NAME, isWatched, type Assistant } from "../../shared/types";
 import { api, useStore } from "../store";
 import { assistantIsLive } from "../live";
 import { formatTime } from "../format";
+import { needsYou } from "../team";
 
 export function TopBar({ snapshot }: { snapshot: Snapshot }) {
   const openModal = useStore((s) => s.openModal);
@@ -23,6 +24,9 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
   const { aiOffice, assistant } = snapshot.settings;
   const name = ASSISTANT_NAME[assistant];
   const liveTasks = snapshot.tasks.filter((t) => isWatched(t) && t.status === "working");
+  const seenFailed = useStore((s) => s.seenFailed);
+  const attention = aiOffice ? needsYou(snapshot, seenFailed) : [];
+  const showTeam = (boardTab: "team" | "history") => useStore.setState({ boardTab, boardOpen: true });
   const openLive = () => {
     setChatTab("live");
     setChatOpen(true);
@@ -30,8 +34,8 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
 
   return (
     <header className="topbar">
-      <button className="icon-btn topbar__mobile" onClick={() => setBoardOpen(!boardOpen)} aria-label="Toggle task board">
-        ☰
+      <button className="icon-btn topbar__mobile" onClick={() => setBoardOpen(!boardOpen)} aria-label={`Toggle team panel${attention.length ? `, ${attention.length} need you` : ""}`}>
+        ☰{attention.length > 0 && <span className="topbar__badge">{attention.length}</span>}
       </button>
       <div className="topbar__brand">
         <span className="topbar__logo">🏢</span>
@@ -49,10 +53,23 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
       <div className="topbar__stats">
         {aiOffice ? (
           <>
-            <Stat label="departments" value={snapshot.departments.filter((d) => !isWatched(d)).length} />
-            <Stat label="working" value={`${working}/${snapshot.maxConcurrentWorkers}`} />
-            <Stat label="queued" value={queued} />
-            <Stat label="done today" value={done} title="Finished since midnight" />
+            {attention.length > 0 && (
+              <button className="count count--ask" onClick={() => showTeam("team")} title="Show what waits for you">
+                ✋ <strong>{attention.length}</strong> need{attention.length === 1 ? "s" : ""} you
+              </button>
+            )}
+            <button className="count" onClick={() => showTeam("team")} title={`Up to ${snapshot.maxConcurrentWorkers} can work at the same time`}>
+              <span className={`live-dot${working ? " live-dot--on" : ""}`} />
+              <strong>{working}</strong> working
+            </button>
+            {queued > 0 && (
+              <button className="count" onClick={() => showTeam("team")} title="Tasks that haven't started yet">
+                ⏳ <strong>{queued}</strong> waiting
+              </button>
+            )}
+            <button className="count" onClick={() => showTeam("history")} title="Finished since midnight">
+              ✓ <strong>{done}</strong> done today
+            </button>
           </>
         ) : (
           <>
@@ -77,22 +94,26 @@ export function TopBar({ snapshot }: { snapshot: Snapshot }) {
             </span>
           ))}
         <PlanMeter plan={snapshot.plan} assistant={assistant} />
-        <button
-          className={`btn btn--ghost cc-pill${live ? " cc-pill--live" : ""}`}
-          onClick={openLive}
-          title={snapshot.live.connected ? `${name} is connected` : `Connect ${name}`}
-        >
-          <span className={`live-dot${live ? " live-dot--on" : ""}`} />
-          <span className="hide-sm">{name}</span>
-        </button>
+        {/* With the AI office on, the chat's own tab shows this. */}
+        {!aiOffice && (
+          <button
+            className={`btn btn--ghost cc-pill${live ? " cc-pill--live" : ""}`}
+            onClick={openLive}
+            title={snapshot.live.connected ? `${name} is connected` : `Connect ${name}`}
+          >
+            <span className={`live-dot${live ? " live-dot--on" : ""}`} />
+            <span className="hide-sm">{name}</span>
+          </button>
+        )}
         {aiOffice && (
-          <button className="btn btn--ghost" onClick={() => openModal({ type: "drive" })}>
+          <button className="btn btn--ghost" onClick={() => openModal({ type: "drive" })} aria-label="Drive" title="Files your workers made">
             📁 <span className="hide-sm">Drive</span>
           </button>
         )}
         <button
           className={`btn btn--ghost${aiOffice && !snapshot.settings.ready ? " btn--attention" : ""}`}
           onClick={() => openModal({ type: "settings" })}
+          aria-label="Settings"
         >
           ⚙️ <span className="hide-sm">Settings</span>
         </button>

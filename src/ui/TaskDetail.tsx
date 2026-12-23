@@ -149,8 +149,8 @@ export function TaskDetail({ snapshot }: { snapshot: Snapshot }) {
             {task.title}
           </h3>
         </div>
-        <span className={`pill pill--${task.status}`}>
-          {watched && task.status === "working" ? "Live" : STATUS_LABEL[task.status]}
+        <span className={`pill pill--${task.approval ? "ask" : task.status}`}>
+          {task.approval ? "Needs your OK" : watched && task.status === "working" ? "Live" : STATUS_LABEL[task.status]}
         </span>
         <button className="icon-btn" onClick={() => selectTask(null)} aria-label="Close task details">
           ✕

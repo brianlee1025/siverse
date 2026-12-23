@@ -1,8 +1,8 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import type { Department, Snapshot } from "../../shared/types";
 import { splitFloors } from "../layout";
 import { useStore } from "../store";
-import { requestLook } from "../world/WalkHud";
+import { isTyping, requestLook } from "../world/WalkHud";
 
 // Choosing a floor: a strip beside the office view, and the lift's panel while you walk. Both only show once the
 // office has more than one floor.
@@ -27,9 +27,37 @@ export function FloorStrip({ snapshot }: { snapshot: Snapshot }) {
   const floor = useStore((s) => s.floor);
   const focusFloor = useStore((s) => s.focusFloor);
   const floors = floorsOf(snapshot);
+  const latest = useRef(floors);
+  latest.current = floors;
+
+  // PageUp/PageDown: one floor up or down. Runs before the early return below, so it checks walk mode itself.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "PageUp" && e.key !== "PageDown") return;
+      if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isTyping(e.target)) return;
+      const s = useStore.getState();
+      const list = latest.current;
+      if (s.modal || s.selectedTaskId || s.viewMode === "walk" || list.length < 2) return;
+      const next = e.key === "PageUp" ? Math.min(list.length - 1, s.floor + 1) : Math.max(0, s.floor - 1);
+      if (next === s.floor) return;
+      e.preventDefault();
+      s.focusFloor(next);
+      useStore.setState({ announcement: `Floor ${next + 1} · ${list[next].names}` });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   if (walking || floors.length < 2) return null;
+  let above = 0;
+  let below = 0;
+  for (const f of floors) {
+    if (f.floor > floor) above += f.working;
+    else if (f.floor < floor) below += f.working;
+  }
+  const more = outside ? [] : [above ? `↑ ${above} working upstairs` : "", below ? `↓ ${below} working downstairs` : ""].filter(Boolean);
   return (
-    <nav className="floors" aria-label="Floors">
+    <nav className="floors" aria-label="Floors" title="Floors (PgUp/PgDn)">
       {floors.toReversed().map((f) => (
         <button
           key={f.floor}
@@ -46,7 +74,8 @@ export function FloorStrip({ snapshot }: { snapshot: Snapshot }) {
           </span>
           {(f.asking > 0 || f.working > 0) && (
             <span className={`floors__badge${f.asking ? " floors__badge--ask" : ""}`} aria-hidden>
-              {f.asking ? "✋" : f.working}
+              {f.working || ""}
+              {f.asking ? `${f.working ? " " : ""}✋${f.asking}` : ""}
             </span>
           )}
           <span className="floors__tip" aria-hidden>
@@ -55,6 +84,7 @@ export function FloorStrip({ snapshot }: { snapshot: Snapshot }) {
           </span>
         </button>
       ))}
+      {more.length > 0 && <p className="floors__more">{more.join(" · ")}</p>}
     </nav>
   );
 }
