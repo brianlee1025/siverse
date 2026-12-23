@@ -171,9 +171,14 @@ export function Dust({ layout, phase }: { layout: OfficeLayout; phase: Phase }) 
     const n = Math.round(Math.min(420, (maxX - minX) * (maxZ - minZ) * 0.55));
     const position: number[] = [];
     const seed: number[] = [];
+    // A tiny hash instead of Math.random(), so the motes sit in the same places in every screenshot.
+    const h = (i: number, k: number) => {
+      const s = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453;
+      return s - Math.floor(s);
+    };
     for (let i = 0; i < n; i++) {
-      position.push(minX + Math.random() * (maxX - minX), 0.3 + Math.random() * 2.5, minZ + Math.random() * (maxZ - minZ));
-      seed.push(Math.random());
+      position.push(minX + h(i, 0) * (maxX - minX), 0.3 + h(i, 1) * 2.5, minZ + h(i, 2) * (maxZ - minZ));
+      seed.push(h(i, 3));
     }
     const g = new BufferGeometry();
     g.setAttribute("position", new Float32BufferAttribute(position, 3));
@@ -341,19 +346,36 @@ function useHalfRateShadows() {
   });
 }
 
-/** The image passes, with a way down for slow graphics cards: first fewer pixels, then no bloom. */
+// Headless captures render at "0 fps": a decline there would hide bloom from every screenshot.
+const HEADLESS = typeof navigator !== "undefined" && (navigator.webdriver || /Headless/i.test(navigator.userAgent));
+const MAX_FLIPS = 4; // real level changes before the monitor stops: it can't make up its mind, so stay put
+
+/** What the quality ladder is doing, for `?fps` (FpsDebug reads it; written by Effects). */
+export const quality = { level: 0, calm: false, pinned: false };
+
+/** The image passes, with a way down for slow graphics cards (first fewer pixels, then no bloom) and back up. */
 export function Effects() {
   const [level, setLevel] = useState(0);
+  const [pinned, setPinned] = useState(false);
+  const flips = useRef(0);
+  const last = useRef(0);
   const covered = useStore((s) => s.mapOpen); // the full map hides the whole view
   const setDpr = useThree((s) => s.setDpr);
   const calm = useCalm();
   useHalfRateShadows();
   useEffect(() => {
-    if (level > 0) setDpr(1);
+    setDpr(level > 0 ? 1 : [1, 2]); // [1, 2] is the Canvas's own range (OfficeScene)
+    // Count real changes only: drei's own flipflops also counts inclines at level 0, which change nothing.
+    if (level !== last.current && ++flips.current >= MAX_FLIPS) setPinned(true);
+    last.current = level;
   }, [level, setDpr]);
+  useEffect(() => {
+    Object.assign(quality, { level, calm, pinned });
+  }, [level, calm, pinned]);
+  const step = (by: 1 | -1) => setLevel((l) => Math.max(0, Math.min(2, l + by)));
   return (
     <>
-      {!calm && <PerformanceMonitor bounds={() => [26, 1000]} onDecline={() => setLevel((l) => Math.min(2, l + 1))} />}
+      {!calm && !pinned && !HEADLESS && <PerformanceMonitor bounds={() => [26, 50]} onDecline={() => step(1)} onIncline={() => step(-1)} />}
       {level < 2 ? <Composer paused={covered} /> : covered && <Paused />}
     </>
   );

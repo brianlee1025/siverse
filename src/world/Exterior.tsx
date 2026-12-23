@@ -579,7 +579,7 @@ export const Exterior = memo(function Exterior({
       <mesh position={[cx, STREET_Y, cz]} material={mats.street} receiveShadow>
         <StreetPlane />
       </mesh>
-      <Beacon layout={layout} phase={phase} rise={rise} />
+      <Beacon layout={layout} phase={phase} rise={rise} asking={asking > 0} />
       {/* Meshes only (no <Html>), so the group's `visible` hides them in office view. */}
       {seen && (
         <Suspense fallback={null}>

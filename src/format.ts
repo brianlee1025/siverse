@@ -8,3 +8,14 @@ export function formatTime(at: number) {
     ? time
     : `${date.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
 }
+
+/** "Today", "Yesterday", otherwise "Mon 21 Dec" (in the reader's own order): for day dividers. */
+export function dayLabel(at: number) {
+  const date = new Date(at);
+  const day = date.toDateString();
+  const now = new Date();
+  if (day === now.toDateString()) return "Today";
+  now.setDate(now.getDate() - 1);
+  if (day === now.toDateString()) return "Yesterday";
+  return date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+}

@@ -36,7 +36,7 @@ const SQRT_AB = 2 * Math.sqrt(A * B);
 const CLAMP = 0.3; // the front never comes closer than this to what it follows
 const WALKER_HALF = CAR_W / 2 + 1.2;
 const WALKER_AHEAD = 40;
-const ALL_RED_S = 2; // signals.ts: 55-57 s and 88-90 s
+const ALL_RED_S = 2; // signals.ts: 55-59 s and 88-2 s are 4 s; 2 is the safe floor
 
 /** Shared by City (writes `traffic`) and WalkControls (writes `walker`, reads the cars). */
 export const live: { traffic: Traffic | null; walker: { x: number; z: number } | null } = { traffic: null, walker: null };

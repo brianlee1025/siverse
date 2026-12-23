@@ -22,8 +22,15 @@ import {
 } from "../../shared/types";
 import { useDraft } from "../drafts";
 import { chainFrom } from "../failures";
+import { splitFloors } from "../layout";
 import { api, LIGHT_PINS, useStore, WALK_DEFAULTS, type LightPin } from "../store";
 import { canWalk, requestLook } from "../world/WalkHud";
+
+/** " (floor 2)" on "Walk there" when the team isn't on the ground floor (round 15, R4). Floors are 1-based here. */
+function FloorNote({ departmentId }: { departmentId: string }) {
+  const floor = useStore((s) => splitFloors(s.snapshot?.departments ?? []).findIndex((ds) => ds.some((d) => d.id === departmentId)) + 1);
+  return floor > 1 ? <> (floor {floor})</> : null;
+}
 
 import { DriveMarkdown } from "./DriveMarkdown";
 import { AssistantSwitch } from "./LiveFeed";
@@ -613,6 +620,7 @@ function DepartmentModal({
             title="Walk to this team in first person"
           >
             🚶 Walk there
+            <FloorNote departmentId={department.id} />
           </button>
         </div>
       )}

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { splitFloors } from "../layout";
 import { useStore } from "../store";
 
 // GTA round (2026-11-29): the minimap and the full map (M), a lazy chunk: loaded on the first walk, never in
@@ -46,8 +47,22 @@ export function WalkHud() {
   const setViewMode = useStore((s) => s.setViewMode);
   const note = useStore((s) => s.walkNote);
   const place = useStore((s) => s.walkPlace); // round 13: the street you stand on (WalkControls)
-  // The raw snapshot: what the sticky toast and the manager count.
-  const asking = useStore((s) => s.snapshot?.tasks.filter((t) => t.approval).length ?? 0);
+  // The raw snapshot: what the sticky toast and the manager count. Round 15 (R4): one string naming the other floors
+  // the asks are on, so zustand compares by value. An ask from outside the floors (a Claude Code project) adds no floor.
+  const askLine = useStore((s) => {
+    const tasks = s.snapshot?.tasks.filter((t) => t.approval) ?? [];
+    if (!tasks.length) return "";
+    const floorOf = new Map<string, number>();
+    splitFloors(s.snapshot?.departments ?? []).forEach((ds, f) => ds.forEach((d) => floorOf.set(d.id, f)));
+    const away = new Set<number>();
+    for (const t of tasks) {
+      const f = floorOf.get(t.departmentId);
+      if (f !== undefined && f !== s.floor) away.add(f);
+    }
+    const where = away.size ? ` · floor ${[...away].sort((a, b) => a - b).map((f) => f + 1).join(", ")} · take the lift` : " · click the toast";
+    return `✋ ${tasks.length} need${tasks.length === 1 ? "s" : ""} your OK${where}`;
+  });
+  const inLift = useStore((s) => s.walkTarget?.kind === "lift");
   // R6: what E would use where you stand (WalkControls writes it on a change). A gone department shows nothing.
   // Round 10: no prompt while a window or task card is open (E is ignored then, WalkControls).
   const use = useStore((s) => {
@@ -71,6 +86,7 @@ export function WalkHud() {
     return `Open ${name}${working ? ` · ${working} working` : ""}${asks ? ` · ✋ ${asks}` : ""}`;
   });
   const driving = useStore((s) => s.driving);
+  const outside = useStore((s) => s.walkOutside); // round 15 (R6): "🏢 Back inside" while walking out of the building
   const cityView = useStore((s) => s.cityView);
   const goHome = useStore((s) => s.goHome);
   const home = cityView && !walking && (
@@ -137,6 +153,19 @@ export function WalkHud() {
         </button>
       )}
       {locked && <div className="walk-dot" aria-hidden />}
+      {/* In a car, E gets out first, so the button waits until you're on foot. */}
+      {outside && !driving && (
+        <button
+          className="btn btn--sm home-btn"
+          onClick={() => {
+            useStore.setState({ walkTo: { door: true } });
+            requestLook(); // still inside the click: pointer lock needs this user gesture
+          }}
+          title="Back inside, just in from the front door"
+        >
+          🏢 Back inside
+        </button>
+      )}
       <button
         className="btn btn--sm walk-btn"
         onClick={() => {
@@ -148,10 +177,12 @@ export function WalkHud() {
         ⬅ Office view
       </button>
       {/* Fades 6 s into each lock (the key restarts the animation); shown in full while unlocked. */}
-      <div key={`${locked ? "l" : "u"}${driving ? "d" : ""}`} className={locked ? "walk-hint walk-hint--fade" : "walk-hint"}>
+      <div key={`${locked ? "l" : "u"}${driving ? "d" : ""}${inLift ? "l" : ""}`} className={locked ? "walk-hint walk-hint--fade" : "walk-hint"}>
         {driving
           ? "W/↑ gas · S/↓ brake, reverse · A D steer · Space handbrake · C camera · E get out · M map · V back"
-          : "WASD move · Shift run · mouse look · ← → turn · E use · M map · R desk · V back"}
+          : inLift
+            ? "1–9 floor · E mouse · WASD step out · V back"
+            : "WASD move · Shift run · mouse look · ← → turn · E use · M map · R desk · V back"}
       </div>
       {/* Just under the centre dot: the toasts (fixed, bottom-centre) would cover it lower down. */}
       {use && !driving && (
@@ -182,9 +213,9 @@ export function WalkHud() {
         </div>
       )}
       {/* Not a button: the toast stays the one place to answer. */}
-      {asking > 0 && (
+      {askLine && (
         <div className="walk-ask" role="status">
-          ✋ {asking} need{asking === 1 ? "s" : ""} your OK · click the toast
+          {askLine}
         </div>
       )}
     </>

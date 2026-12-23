@@ -115,7 +115,8 @@ interface UIState {
   setViewMode: (mode: UIState["viewMode"]) => void;
   walkNote: string | null; // a note on the walk HUD (e.g. mouse look unavailable)
   walkTarget: WalkTarget; // what E would use, by where you stand in walk mode (not saved)
-  walkTo: { departmentId: string } | { street: true } | { car: true } | null; // "Walk there" ({ street } = ?view=walk&at=street, { car } = &at=car, in the first car): WalkControls moves the boss in front of that team, then clears it (not saved)
+  walkTo: { departmentId: string } | { street: true } | { car: true } | { door: true } | null; // "Walk there" ({ street } = ?view=walk&at=street, { car } = &at=car, in the first car, { door } = "🏢 Back inside", just inside the front door): WalkControls moves the boss in front of that team, then clears it (not saved)
+  walkOutside: boolean; // walk mode: out of the building (WalkControls writes it on a change; the HUD shows "Back inside") (not saved)
   driving: boolean; // GTA round: in a car (WalkControls writes it on a change; the HUD shows the speedometer)
   walkToDepartment: (departmentId: string) => void;
   mapOpen: boolean; // the full city map covers the 3D view, which then stops drawing (MapHud writes it)
@@ -136,6 +137,10 @@ interface UIState {
   chatOpen: boolean; // only matters on narrow screens
   boardOpen: boolean;
   chatTab: "manager" | "live"; // "live": what Claude Code or Codex is doing
+  boardTab: "team" | "history"; // the left panel: who is doing what, or finished work
+  orderTo: string | null; // who the message box writes to: an employee's id, or null for the manager (not saved)
+  orderTick: number; // changes on every "Give task", so the message box takes focus each time
+  giveTaskTo: (employeeId: string) => void;
   seenFailed: string[];
   selectTask: (id: string | null) => void;
   markFailedSeen: (ids: string[]) => void;
@@ -171,7 +176,8 @@ export const useStore = create<UIState>((set, get) => ({
   liftTo: null,
   showColliders: false,
   viewMode: "office",
-  setViewMode: (viewMode) => set({ viewMode, liftTo: null, walkNote: null, walkTarget: null, walkPlace: null, driving: false }),
+  setViewMode: (viewMode) => set({ viewMode, liftTo: null, walkNote: null, walkTarget: null, walkPlace: null, walkOutside: false, driving: false }),
+  walkOutside: false,
   driving: false,
   walkPlace: null,
   walkPrefs: loadWalkPrefs(),
@@ -204,9 +210,15 @@ export const useStore = create<UIState>((set, get) => ({
   chatOpen: false,
   boardOpen: false,
   chatTab: "manager",
+  boardTab: "team",
+  orderTo: null,
+  orderTick: 0,
+  // On narrow screens the team panel would cover the message box, so it steps aside.
+  giveTaskTo: (orderTo) => set((s) => ({ orderTo, orderTick: s.orderTick + 1, chatTab: "manager", chatOpen: true, boardOpen: false })),
   seenFailed: loadSeenFailed(),
   selectTask: (selectedTaskId) => {
-    set({ selectedTaskId });
+    // Narrow screens: the side panels slide over the scene, where the card is, so they step aside.
+    set(selectedTaskId ? { selectedTaskId, boardOpen: false, chatOpen: false } : { selectedTaskId });
     const task = get().snapshot?.tasks.find((t) => t.id === selectedTaskId);
     if (task?.status === "failed") get().markFailedSeen([task.id]);
   },
@@ -248,8 +260,9 @@ export const useStore = create<UIState>((set, get) => ({
       return { toasts: s.toasts.map((t) => (t === sticky ? { ...t, text, taskId: target.id } : t)) };
     }),
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
-  setChatOpen: (chatOpen) => set({ chatOpen }),
-  setBoardOpen: (boardOpen) => set({ boardOpen }),
+  // One side panel at a time on narrow screens; on wide ones both always show.
+  setChatOpen: (chatOpen) => set(chatOpen ? { chatOpen, boardOpen: false } : { chatOpen }),
+  setBoardOpen: (boardOpen) => set(boardOpen ? { boardOpen, chatOpen: false } : { boardOpen }),
   setChatTab: (chatTab) => set({ chatTab }),
 }));
 

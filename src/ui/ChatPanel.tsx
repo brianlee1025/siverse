@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Markdown from "react-markdown";
-import { ASSISTANT_NAME, type ChatMessage, type ManagerSpend, type ManagerUsageView, type Snapshot } from "../../shared/types";
+import { ASSISTANT_NAME, isWatched, type ChatMessage, type ManagerSpend, type ManagerUsageView, type Snapshot } from "../../shared/types";
 import { api, useStore } from "../store";
 import { assistantIsLive } from "../live";
 import { useDraft } from "../drafts";
@@ -39,6 +39,16 @@ function groupChat(chat: ChatMessage[], hideEvents: boolean): ChatItem[] {
   }
   flush();
   return items;
+}
+
+const TITLE_MAX = 80;
+/** A task's title from what the boss typed: its first sentence, cut at a word if it's long. */
+function titleFrom(text: string) {
+  const first = text.split(/\n|(?<=[.!?])\s/)[0].trim().replace(/\.$/, "") || text;
+  if (first.length <= TITLE_MAX) return first;
+  const cut = first.slice(0, TITLE_MAX);
+  const space = cut.lastIndexOf(" ");
+  return `${space > TITLE_MAX / 2 ? cut.slice(0, space) : cut}…`;
 }
 
 function loadHideEvents(): boolean {
@@ -111,6 +121,38 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
 
   const items = groupChat(snapshot.chat, hideEvents);
 
+  // The message box writes to the manager, or straight to one worker (the Team panel's "Give task" picks them).
+  const orderTo = useStore((s) => s.orderTo);
+  const orderTick = useStore((s) => s.orderTick);
+  const worker = snapshot.employees.find((e) => e.id === orderTo); // gone if they were let go meanwhile
+  const officeDepartments = snapshot.departments.filter((d) => !isWatched(d));
+  const blocked = !worker && busy; // only the manager has to finish replying first
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (orderTick) box.current?.focus();
+  }, [orderTick]);
+
+  // The ⋯ menu closes on a choice, on Esc and on a click elsewhere.
+  const menu = useRef<HTMLDetailsElement>(null);
+  const pick = (action: () => unknown) => {
+    menu.current?.removeAttribute("open");
+    void action();
+  };
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node)) menu.current?.removeAttribute("open");
+    };
+    const onEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") menu.current?.removeAttribute("open");
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onEsc);
+    };
+  }, []);
+
   // "New since you were away": above the first item that arrived after the boss left (an event group counts
   // by its newest message). If that's the boss's own message, nothing arrived while away: no line.
   const awaySince = useStore((s) => s.awaySince);
@@ -134,12 +176,25 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
 
   const send = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || busy || sending) return;
+    if (!trimmed || blocked || sending) return;
     setSending(true);
     try {
+      if (worker) {
+        const task = await api<{ id: string }>("POST", `/api/departments/${worker.departmentId}/tasks`, {
+          title: titleFrom(trimmed),
+          brief: trimmed,
+          employee: worker.id,
+        });
+        clearDraft();
+        useStore.setState({ orderTo: null }); // the next message goes to the manager again
+        useStore.getState().showToast(`${worker.name} has the task`, "info", task.id);
+        return;
+      }
       await api("POST", "/api/chat", { text: trimmed });
       useStore.setState({ awaySince: null }); // the boss has answered: the marker has done its job
       clearDraft();
+    } catch {
+      // api() already showed the error; the text stays in the box.
     } finally {
       setSending(false);
     }
@@ -222,19 +277,41 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
           {onPlan ? `⚡ ${assistant} wasn't found on this computer. Check Settings →` : "🔑 Add your Claude API key to start →"}
         </button>
       )}
-      <form className="chat__composer" onSubmit={onSubmit}>
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={busy ? "The manager is replying…" : "Give an order, e.g. “Open a Design department”"}
-          rows={2}
-          maxLength={8000}
-          disabled={!connected}
-        />
-        <button className="btn btn--primary" type="submit" disabled={!draft.trim() || busy || sending || !connected}>
-          Send
-        </button>
+      <form className="chat__composer order" onSubmit={onSubmit}>
+        <label className="order__to">
+          To
+          <select value={worker?.id ?? ""} onChange={(e) => useStore.setState({ orderTo: e.target.value || null })}>
+            <option value="">Manager (hands out the work)</option>
+            {officeDepartments.map((d) => {
+              const staff = snapshot.employees.filter((e) => e.departmentId === d.id);
+              return staff.length ? (
+                <optgroup key={d.id} label={d.name}>
+                  {staff.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null;
+            })}
+          </select>
+        </label>
+        <div className="order__row">
+          <textarea
+            ref={box}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            aria-label={worker ? `Task for ${worker.name}` : "Message to the manager"}
+            placeholder={worker ? `What should ${worker.name} do?` : busy ? "The manager is replying…" : "What do you need done?"}
+            rows={2}
+            maxLength={8000}
+            disabled={!connected}
+          />
+          <button className="btn btn--primary" type="submit" disabled={!draft.trim() || blocked || sending || !connected}>
+            {worker ? "Give task" : "Send"}
+          </button>
+        </div>
       </form>
       <ManagerUsage usage={snapshot.manager.usage} />
     </>
@@ -264,21 +341,21 @@ export function ChatPanel({ snapshot }: { snapshot: Snapshot }) {
         )}
         <div className="panel-header__actions">
           {tab === "manager" && (
-            // An icon, not a labelled checkbox: with text, the header no longer fits on one line.
-            <button
-              className="icon-btn chat__hide-events"
-              aria-pressed={hideEvents}
-              onClick={() => toggleHideEvents(!hideEvents)}
-              title={hideEvents ? "Show office events" : "Hide office events (approvals and errors stay)"}
-              aria-label="Hide office events"
-            >
-              {hideEvents ? "🔕" : "🔔"}
-            </button>
-          )}
-          {tab === "manager" && (
-            <button className="btn btn--ghost btn--sm" onClick={newDay} disabled={busy} title="Clear the conversation">
-              ☀️ New day
-            </button>
+            <details className="menu" ref={menu}>
+              <summary className="icon-btn" aria-label="Chat options" title="Chat options">
+                ⋯
+              </summary>
+              <div className="menu__list">
+                <button onClick={() => pick(newDay)} disabled={busy}>
+                  ☀️ New day
+                  <small>Clears this chat. The manager keeps their notes.</small>
+                </button>
+                <button onClick={() => pick(() => toggleHideEvents(!hideEvents))}>
+                  {hideEvents ? "🔔 Show office updates" : "🔕 Hide office updates"}
+                  <small>Approvals and errors always show.</small>
+                </button>
+              </div>
+            </details>
           )}
           <button className="icon-btn hide-lg" onClick={() => setChatOpen(false)} aria-label="Close chat">
             ✕
@@ -310,15 +387,14 @@ function ManagerUsage({ usage }: { usage: ManagerUsageView }) {
   const { contextTokens, last, today, todayMessages } = usage;
   if (!last) return null;
   const title = [
-    "Chat size is what every new message sends again.",
-    `Last message: ${breakdown(last)}.`,
+    `Chat size: ${contextTokens === null ? "0" : tokens(contextTokens)} tokens. Every new message sends it again.`,
+    `Last message: ${breakdown(last)}${cost(last)}.`,
     `Today, ${todayMessages} message${todayMessages === 1 ? "" : "s"}: ${breakdown(today)}.`,
     ...(last.costUsd === undefined ? [] : ["Dollars are what it would have cost on the API, not a bill."]),
   ].join("\n");
   return (
     <p className="chat__usage" title={title}>
-      Tokens: chat size {contextTokens === null ? "0" : tokens(contextTokens)} · last message {tokens(totalTokens(last))}
-      {cost(last)} · today {tokens(totalTokens(today))}
+      Manager today: {tokens(totalTokens(today))} tokens
       {cost(today)}
     </p>
   );
@@ -333,7 +409,7 @@ function EventGroup({ messages, open, onToggle }: { messages: ChatMessage[]; ope
       {open && messages.slice(0, -1).map((m) => <Message key={m.id} message={m} />)}
       <Message message={newest} />
       <button className="chat__events-toggle" onClick={onToggle} aria-expanded={open}>
-        {open ? "Show less" : `+${earlier} earlier office event${earlier === 1 ? "" : "s"}`}
+        {open ? "Show less" : `+${earlier} earlier update${earlier === 1 ? "" : "s"}`}
       </button>
     </div>
   );

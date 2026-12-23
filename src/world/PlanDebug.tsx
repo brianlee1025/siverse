@@ -5,7 +5,7 @@ import { useStore } from "../store";
 import { buildCityBlock, checkBlock, type CityBlock, type LotUse, type Rect, type Slot } from "./cityBlock";
 import { citySeedFor } from "./rng";
 import { buildCityGrid } from "./cityGrid";
-import { signalAt } from "./signals";
+import { signalAt, walkAt } from "./signals";
 import { checkTraffic, type TrafficCheck } from "./traffic";
 
 // ?plan (lazy chunk, roadmap 3a-i): a flat 2D map of the generated street block, top-right of the scene, with
@@ -25,7 +25,7 @@ export default function PlanDebug({ departments, companyName }: { departments: D
   const walking = useStore((s) => s.viewMode === "walk");
   const seed = citySeedFor(companyName, citySeed);
   const block = useMemo(() => buildCityBlock(layout, seed), [layout, seed]);
-  const problems = useMemo(() => {
+  const { out: problems, walkLine } = useMemo(() => {
     const out = checkBlock(block);
     if (JSON.stringify(buildCityBlock(layout, seed)) !== JSON.stringify(block)) out.push("not deterministic");
     // Bigger offices than this one: the deep-office guard and the frontage rule only matter there. buildOffice
@@ -53,7 +53,36 @@ export default function PlanDebug({ departments, companyName }: { departments: D
       lastGreen = g;
       sawAllRed = false;
     }
-    return out;
+    // Round 15 (5a-iii-a): the walk signals on the same samples. No walker on a crossing traffic's green, WALK starts
+    // while the parallel lamp is still red (the lead, measured up to its green), and the flashing hand lasts long
+    // enough to cross (15 s a street, 25 s the avenue). All of it measured, so the line below is never typed in.
+    const walks = samples.map((_, i) => walkAt(i * 500));
+    let conflicts = 0;
+    walks.forEach((w, i) => {
+      if ((w.alongAvenue !== "dont" && samples[i].street === "green") || (w.alongStreet !== "dont" && samples[i].avenue === "green")) conflicts++;
+    });
+    if (conflicts) out.push(`walk: crosses a green (${conflicts} samples)`);
+    const n = samples.length;
+    const leads: number[] = [];
+    const clearances: number[] = [];
+    for (const [dir, lamp, need] of [
+      ["alongAvenue", "avenue", 15],
+      ["alongStreet", "street", 25],
+    ] as const) {
+      const start = walks.findIndex((w, i) => w[dir] === "walk" && walks[(i - 1 + n) % n][dir] !== "walk");
+      let lead = 0;
+      if (start < 0 || samples[start][lamp] !== "red") out.push(`walk: no lead (${dir})`);
+      else {
+        while (lead < n && samples[(start + lead) % n][lamp] !== "green") lead++;
+        lead *= 0.5;
+      }
+      const clearance = walks.filter((w) => w[dir] === "flash").length * 0.5;
+      if (clearance < need) out.push(`walk: clearance short (${dir} ${clearance} s < ${need} s)`);
+      leads.push(lead);
+      clearances.push(clearance);
+    }
+    const walkLine = `walk: ${Math.min(...leads)} s lead · ${clearances.join(" / ")} s clearance · ${conflicts} conflicts`;
+    return { out, walkLine };
   }, [block, layout, seed]);
   // Round 14 (R3): the moving traffic, simulated headless for 600 s. buildCityGrid, not cityFor: this layout is
   // PlanDebug's own object, and taking cityFor's one-grid cache would make City and WalkControls rebuild theirs.
@@ -93,6 +122,7 @@ export default function PlanDebug({ departments, companyName }: { departments: D
       <div className="plan-debug__line">
         traffic: {traffic.cars} cars · {traffic.overlaps} overlaps · {traffic.redRuns} red-runs · {traffic.conflicts} conflicts · {traffic.stalls} stalls ({traffic.seconds} s in {traffic.ms} ms)
       </div>
+      <div className="plan-debug__line">{walkLine}</div>
       <div className="plan-debug__line">
         {block.names.street} · {block.names.avenue}
       </div>

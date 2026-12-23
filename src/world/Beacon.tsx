@@ -102,8 +102,11 @@ function light(kind: 0 | 1 | 2, depthTest = true) {
 
 const noRaycast = () => null; // clicks go through the light
 
-/** `rise`: how much taller the building is than one storey. */
-export function Beacon({ layout, phase, rise }: { layout: OfficeLayout; phase: Phase; rise: number }) {
+// Round 15 (R7): an approval is waiting. Coral for both looks: the Claude look's beam is already amber.
+const ASK = { color: "#ff5a48", gain: 1.3, strength: 0.7 };
+
+/** `rise`: how much taller the building is than one storey. `asking`: an approval waits (the beam turns coral and pulses). */
+export function Beacon({ layout, phase, rise, asking = false }: { layout: OfficeLayout; phase: Phase; rise: number; asking?: boolean }) {
   const { minX, maxX, minZ, maxZ } = layout.bounds;
   const cx = (minX + maxX) / 2;
   const cz = (minZ + maxZ) / 2;
@@ -116,9 +119,10 @@ export function Beacon({ layout, phase, rise }: { layout: OfficeLayout; phase: P
   const beam = useRef<Mesh>(null);
   const LOOK = pick(AMBER, TEAL);
   const edge = pick(1, 0.45); // dark walls show the light on them far more than brick does
+  const glow: Glow = asking ? { ...ASK, cover: LOOK[phase].cover } : LOOK[phase];
 
   useEffect(() => {
-    const look = LOOK[phase];
+    const look = glow;
     for (const m of Object.values(mats)) {
       m.uniforms.uColor.value.set(look.color).multiplyScalar(look.gain);
       m.uniforms.uCover.value = look.cover;
@@ -126,15 +130,17 @@ export function Beacon({ layout, phase, rise }: { layout: OfficeLayout; phase: P
     }
     mats.core.uniforms.uGain.value = 0.7;
     mats.ghost.uniforms.uGain.value = 0.3;
-  }, [mats, phase, cx, cz, halfX, halfZ]);
+  }, [mats, glow.color, glow.gain, glow.cover, cx, cz, halfX, halfZ]);
 
   useFrame(({ camera }) => {
     if (!beam.current?.parent?.parent?.visible) return;
     // Soft close by, where the office is in plain sight; full strength from a few blocks away.
     const d = Math.hypot(camera.position.x - cx, camera.position.z - cz);
     const t = Math.min(1, Math.max(0, (d - reach * 1.3) / (reach * 4)));
-    const strength = LOOK[phase].strength * (0.16 + 0.84 * t * t * (3 - 2 * t));
     const time = motion.reduced ? 0 : performance.now() / 1000;
+    // While an approval waits: a slow pulse (about 0.6 Hz). Under reduced motion it stays steady, still coral.
+    const pulse = asking && !motion.reduced ? 0.8 + 0.2 * Math.sin(time * 4) : 1;
+    const strength = glow.strength * pulse * (0.16 + 0.84 * t * t * (3 - 2 * t));
     for (const m of Object.values(mats)) {
       m.uniforms.uStrength.value = strength;
       m.uniforms.uTime.value = time;
@@ -142,7 +148,7 @@ export function Beacon({ layout, phase, rise }: { layout: OfficeLayout; phase: P
     // The bright core reads as a solid pole up close: it only comes in with distance.
     mats.core.uniforms.uStrength.value = strength * t;
     // The outline of light on the building itself doesn't need the distance.
-    mats.curtain.uniforms.uStrength.value = mats.ground.uniforms.uStrength.value = edge * LOOK[phase].strength * (camera.userData.walk ? 0.12 : 0.55 + 0.45 * t); // on foot, only a hint of it
+    mats.curtain.uniforms.uStrength.value = mats.ground.uniforms.uStrength.value = edge * glow.strength * pulse * (camera.userData.walk ? 0.12 : 0.55 + 0.45 * t); // on foot, only a hint of it
   });
 
   const top = WALL_H + 0.2 + rise;

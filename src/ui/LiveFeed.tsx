@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { ASSISTANT_NAME, isWatched, type Assistant, type Snapshot } from "../../shared/types";
+import { dayLabel, formatTime } from "../format";
 import { api, useStore } from "../store";
 
 // A read-only mirror of your Claude Code or Codex conversations: what you asked and what it answered,
@@ -53,10 +54,35 @@ export function LiveFeed({ snapshot }: { snapshot: Snapshot }) {
   const showToast = useStore((s) => s.showToast);
   const [busy, setBusy] = useState(false);
   const list = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const lastId = useRef<string | null>(null);
+  const [unseen, setUnseen] = useState(0);
+  const newest = feed.at(-1)?.id ?? null;
 
+  const scrollDown = () => {
+    // Instant: a smooth scroll fires scroll events part-way, which would read as "scrolled up".
+    list.current?.scrollTo({ top: list.current.scrollHeight });
+    atBottom.current = true;
+    setUnseen(0);
+  };
+
+  // Follow new messages only while the boss is at the bottom; otherwise count them on a pill. Keyed on the newest id,
+  // not the length: a full feed keeps its length as old items drop off.
   useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight, behavior: "smooth" });
-  }, [feed.length]);
+    const before = lastId.current;
+    lastId.current = newest;
+    if (newest === null || newest === before) return;
+    if (before === null || atBottom.current) return scrollDown();
+    const from = feed.findIndex((item) => item.id === before);
+    setUnseen((n) => n + (from < 0 ? feed.length : feed.length - 1 - from));
+  }, [newest]);
+
+  const onScroll = () => {
+    const el = list.current;
+    if (!el) return;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (atBottom.current) setUnseen(0);
+  };
 
   const connect = async () => {
     setBusy(true);
@@ -91,7 +117,7 @@ export function LiveFeed({ snapshot }: { snapshot: Snapshot }) {
   };
 
   return (
-    <div className="chat__messages" ref={list}>
+    <div className="chat__messages" ref={list} onScroll={onScroll}>
       {!connected ? (
         <div className="chat__welcome">
           <h3>Watch {name} at work</h3>
@@ -139,15 +165,35 @@ export function LiveFeed({ snapshot }: { snapshot: Snapshot }) {
           )}
         </div>
       ) : (
-        feed.map((item) => (
-          <div key={item.id} className={`msg ${item.role === "you" ? "msg--boss" : "msg--manager"}`}>
-            {item.role === "assistant" && <AssistantAvatar assistant={assistant} small />}
-            <div className="msg__bubble">
-              <small className="msg__project">{item.project}</small>
-              {item.role === "you" ? item.text : <Markdown>{item.text}</Markdown>}
-            </div>
-          </div>
-        ))
+        feed.map((item, i) => {
+          const day = dayLabel(item.at);
+          return (
+            <Fragment key={item.id}>
+              {(i === 0 || dayLabel(feed[i - 1].at) !== day) && (
+                <div className="chat__divider" role="separator">
+                  <span>{day}</span>
+                </div>
+              )}
+              <div className={`msg ${item.role === "you" ? "msg--boss" : "msg--manager"}`}>
+                {item.role === "assistant" && <AssistantAvatar assistant={assistant} small />}
+                <div className="msg__bubble">
+                  <small className="msg__project">
+                    {item.project}
+                    <time className="msg__time" dateTime={new Date(item.at).toISOString()}>
+                      {formatTime(item.at)}
+                    </time>
+                  </small>
+                  {item.role === "you" ? item.text : <Markdown>{item.text}</Markdown>}
+                </div>
+              </div>
+            </Fragment>
+          );
+        })
+      )}
+      {unseen > 0 && (
+        <button className="chat__new-pill" onClick={scrollDown}>
+          ↓ {unseen} new
+        </button>
       )}
     </div>
   );

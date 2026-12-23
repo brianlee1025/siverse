@@ -115,7 +115,7 @@ In **Settings**, switch on **AI office** and choose **Claude Code on this comput
 - Siverse finds the CLI on your `PATH`, or the copy the Claude desktop app keeps, and shows which one in Settings. Set `CLAUDE_CODE_BIN` to point it somewhere else.
 - **Sign in once first.** Run that CLI in a terminal and use `/login`, so it can run on its own. (The desktop app's own copy uses the app's sign-in only while the app runs it.)
 - Each worker runs in its department's folder on the drive and can only write there and in its department's notes. It can read the whole drive and, for now, other files on your computer too (see [Safety notes](#safety-notes)). It uses the web only if the department allows it. No shell, no MCP servers from your own Claude Code setup.
-- The manager gets the office's tools (departments, tasks, schedules, results) through a small MCP server, `scripts/siverse-mcp.mjs`, that calls this server's local API. Its conversation is resumed for every message until an hour passes without one or it reaches about 60,000 tokens. The next message then starts a fresh one that gets the last few chat messages, so a long-running chat doesn't use more and more of your plan. **☀️ New day** starts a fresh one without them. The manager's notes always stay.
+- The manager gets the office's tools (departments, tasks, schedules, results) through a small MCP server, `scripts/siverse-mcp.mjs`, that calls this server's local API. Its conversation is resumed for every message until an hour passes without one or it reaches about 60,000 tokens. The next message then starts a fresh one that gets the last few chat messages, so a long-running chat doesn't use more and more of your plan. **☀️ New day**, in the chat's **⋯** menu, starts a fresh one without them. The manager's notes always stay.
 - Department notes are the same files for both engines, so switching keeps what each department has learned.
 - **Plan and usage in the top bar.** Siverse shows your plan (from `claude auth status`) and how much of its 5-hour and weekly limits is left, with reset times on hover. The numbers come from the usage report Claude Code makes on every run, so they update whenever the office works. **↻** checks now with a tiny Haiku request, which uses a sliver of your plan. Limits are per account, so this includes your other Claude use as of that moment. If the CLI isn't signed in, the top bar says so.
 - These runs work in `workspace/` and `data/`, so the **Watch Claude Code** view leaves them out instead of showing them twice.
@@ -144,7 +144,7 @@ By default every desk is for temps: a worker walks in for one task, works with t
 
 - Each one keeps **their own desk** (hiring adds a desk if every desk is taken) and has **their own area** within the department's work. You or the manager can change it at any time.
 - Each one keeps **their own notes** in `data/memory/employees/<id>/`, alongside the department's shared notes: what they know about their area and a log of the tasks they have done. So they get better at their area over time.
-- Give them work by name: pick them under **For** when you hand the department a task, under **Done by** on a recurring task, or tell the manager *"have Ava check this week's prices."* They do one task at a time, and the rest waits for them. Work without a name goes to a temp at a free desk, or to a free employee.
+- Give them work by name: press **＋ Give task** next to them in the Team panel (or pick them under **To** above the message box), pick them under **For** when you hand the department a task, under **Done by** on a recurring task, or tell the manager *"have Ava check this week's prices."* They do one task at a time, and the rest waits for them. Work without a name goes to a temp at a free desk, or to a free employee.
 - Between tasks they stay in the office, strolling the corridors or relaxing at their desk, and head back to their desk when work comes in.
 - **Fire** someone from their row in the Team list: their desk stays for temps, and work waiting for them goes to whoever is free. You choose whether to keep or delete their notes. The manager can also let people go, but it always keeps their notes.
 
@@ -183,7 +183,7 @@ Siverse remembers at three levels:
 
 ### Models and cost
 
-By default both the manager and the workers use **Claude Opus 5.5**. You can change either one in Settings. Each running worker is its own stream of API calls, so cost grows with how busy the office is. Setting the worker model to Claude Sonnet 5.5 or Haiku 4.5 makes a busy office much cheaper. Each task's detail card shows the tokens it used, and the line under the chat box shows the manager's: the size of the chat, the last message and today.
+By default both the manager and the workers use **Claude Opus 5.5**. You can change either one in Settings. Each running worker is its own stream of API calls, so cost grows with how busy the office is. Setting the worker model to Claude Sonnet 5.5 or Haiku 4.5 makes a busy office much cheaper. Each task's detail card shows the tokens it used, and the line under the chat box shows what the manager used today (hover it for the size of the chat and the last message).
 
 Requests use adaptive thinking with progress updates (`display: "updates"`), which is what fills the speech bubbles. They also use prompt caching, and server-side refusal fallbacks (`fallbacks: "default"`) on models that support them.
 
@@ -254,7 +254,7 @@ src/
   scene/        3D office: layout, people, furniture, workers, materials
   world/        the city outside: buildings, streets, traffic, walking and driving
   look.ts       the Claude and Codex looks
-  ui/           chat, task board, task details, modals
+  ui/           chat, team panel, task details, modals
 shared/types.ts types used by both sides
 ```
 
